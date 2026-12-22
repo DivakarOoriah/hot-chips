@@ -43,7 +43,7 @@
 /**
  * HOT CHIPS — Single-File 2D Cartoon Conveyor Turret Game (BTD Winding Track Edition)
  * Fixed 663x808 stage with uniform VIEW_SCALE scaling, guided tutorial, chip comparison card,
- * and full-screen end page for victory / game over.
+ * first-time chip demos, two-tap remove confirmation, and full-screen end page.
  */
 (() => {
   'use strict';
@@ -351,8 +351,9 @@
     particles: [],
     steamPuffs: [],
     tipsShown: { fragile: false, rush: false, overheat: false, aim: false },
-    demosShown: { fragileShatter: false, highPulse: false },
+    demosShown: { fragileShatter: false, highPulse: false, lowIntro: false, midIntro: false, highIntro: false },
     onboardingDone: false,
+    removeConfirm: { slotIdx: -1, timer: 0 },
     infoModalOpen: false,
     infoOpenedByTutorial: false,
     infoPrevScreen: 'playing',
@@ -368,6 +369,7 @@
     roundStats: { delivered: 0, missed: 0, broken: 0, overheats: 0, earned: 0 },
     runTotals: { delivered: 0, missed: 0, broken: 0, overheats: 0 },
     beatBestThisRun: false,
+    endReason: '',
     endScreenAnim: 0,
     endConfetti: [],
     drag: {
@@ -657,9 +659,26 @@
     }
   }
 
+  function computeEfficiency() {
+    const delivered = state.runTotals.delivered + state.roundStats.delivered;
+    const missed = state.runTotals.missed + state.roundStats.missed;
+    const broken = state.runTotals.broken + state.roundStats.broken;
+    const totalBoxes = delivered + missed + broken;
+    const profitRatio = state.totalSpawnedBoxMoney > 0
+      ? Math.max(0, Math.min(1, state.totalBoxMoneyEarned / state.totalSpawnedBoxMoney))
+      : 1;
+    const deliveryRatio = totalBoxes > 0
+      ? Math.max(0, Math.min(1, delivered / totalBoxes))
+      : 1;
+    const missPenalty = totalBoxes > 0 ? (missed + broken * 1.2) / totalBoxes : 0;
+    const raw = (profitRatio * 0.55 + deliveryRatio * 0.45 - missPenalty * 0.15) * 100;
+    return Math.round(Math.max(0, Math.min(100, raw)));
+  }
+
   function resetRunTotals() {
     state.runTotals = { delivered: 0, missed: 0, broken: 0, overheats: 0 };
     state.beatBestThisRun = false;
+    state.endReason = '';
     state.endScreenAnim = 0;
     state.endConfetti = [];
   }
@@ -685,11 +704,11 @@
       color: colors[idx % colors.length]
     }));
   }
-
-  function enterEndScreen(targetScreen) {
+  function enterEndScreen(targetScreen, reason = '') {
     accumulateRoundStats();
     recordBestScore();
     state.screen = targetScreen;
+    state.endReason = reason;
     state.endScreenAnim = 0;
     if (targetScreen === 'victory') {
       spawnEndConfetti();
@@ -770,7 +789,8 @@
     resetRunTotals();
     state.onboardingDone = false;
     state.tipsShown = { fragile: false, rush: false, overheat: false, aim: false };
-    state.demosShown = { fragileShatter: false, highPulse: false };
+    state.demosShown = { fragileShatter: false, highPulse: false, lowIntro: false, midIntro: false, highIntro: false };
+    state.removeConfirm = { slotIdx: -1, timer: 0 };
     state.activeTip = null;
     state.tutorial = {
       active: true,
@@ -793,7 +813,7 @@
     state.infoOpenedByTutorial = false;
     state.onboardingDone = true;
     state.tipsShown = { fragile: true, rush: true, overheat: true, aim: true };
-    state.demosShown = { fragileShatter: true, highPulse: true };
+    state.demosShown = { fragileShatter: true, highPulse: true, lowIntro: true, midIntro: true, highIntro: true };
     state.activeTip = null;
     state.activeDemo = null;
   }
@@ -880,9 +900,12 @@
   function removeRobotFromSlot(slotIdx) {
     const slot = state.slots[slotIdx];
     if (!slot || !slot.robot) return;
+    const spec = CHIP_TYPES[slot.robot.type];
+    const refund = Math.floor(spec.cost * 0.5);
+    state.money += refund;
     sfx.remove();
     spawnParticles(slot.x, slot.y, '#94a3b8', 10, 105);
-    spawnFloatingText(slot.x, slot.y - 24, 'REMOVED ($0)', '#f87171', 15);
+    spawnFloatingText(slot.x, slot.y - 24, `+$${refund} REFUND`, '#38bdf8', 15);
     slot.robot = null;
     state.drag.active = false;
   }
@@ -1218,6 +1241,10 @@
     const simDt = dt * mult;
 
     if (state.speedPop > 1) state.speedPop = Math.max(1, state.speedPop - dt * 3.0);
+    if (state.removeConfirm.timer > 0) {
+      state.removeConfirm.timer = Math.max(0, state.removeConfirm.timer - dt);
+      if (state.removeConfirm.timer <= 0) state.removeConfirm.slotIdx = -1;
+    }
     if (state.rushBannerTimer > 0) state.rushBannerTimer = Math.max(0, state.rushBannerTimer - simDt);
     if (state.roundBannerTimer > 0 && !state.tutorial.active) {
       state.roundBannerTimer = Math.max(0, state.roundBannerTimer - simDt);
@@ -1467,6 +1494,14 @@
 
     if (state.money < 0 && state.flyingCoins.length === 0) {
       enterEndScreen('game_over');
+      return;
+    }
+
+    // End the game if the player has no chips placed and cannot afford the cheapest chip
+    const hasAnyChip = state.slots.some(s => s.robot !== null);
+    const minChipCost = Math.min(...Object.values(CHIP_TYPES).map(c => c.cost));
+    if (!hasAnyChip && state.money < minChipCost && state.flyingCoins.length === 0) {
+      enterEndScreen('game_over', `No chips left and not enough money for a $${minChipCost} chip.`);
       return;
     }
 
@@ -2058,20 +2093,36 @@
         if (isSelected && state.screen === 'playing') {
           const remX = slot.x + 23;
           const remY = slot.y - 22;
+          const confirming = state.removeConfirm.slotIdx === idx && state.removeConfirm.timer > 0;
           ctx.save();
-          ctx.fillStyle = '#dc2626';
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(remX, remY, 11, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
+          if (confirming) {
+            ctx.fillStyle = '#dc2626';
+            ctx.strokeStyle = '#fef08a';
+            ctx.lineWidth = 2.5;
+            roundRectPath(slot.x - 32, slot.y - 44, 64, 22, 9);
+            ctx.fill();
+            ctx.stroke();
 
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '700 12px Fredoka, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('✕', remX, remY + 0.5);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '700 10px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('REMOVE?', slot.x, slot.y - 33);
+          } else {
+            ctx.fillStyle = '#dc2626';
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(remX, remY, 11, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '700 12px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('✕', remX, remY + 0.5);
+          }
           ctx.restore();
         }
 
@@ -2559,10 +2610,10 @@
     ctx.textBaseline = 'middle';
     ctx.fillText(sfx.muted ? '🔇' : '🔊', muteBtn.x + muteBtn.w * 0.5, muteBtn.y + muteBtn.h * 0.5 + 1);
     ctx.restore();
-
-    // 6. Bottom Best Score Bar
+    // 6. Bottom Best Score & Efficiency Bar
     const displayBest = Math.max(state.bestScore, state.money);
     const isNewBest = state.money > 0 && state.money >= state.bestScore && state.bestScore > STARTING_MONEY;
+    const effPct = computeEfficiency();
 
     ctx.save();
     ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
@@ -2577,7 +2628,7 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(
-      `Best: $${displayBest}`,
+      `Best: $${displayBest}  ·  Eff: ${effPct}%`,
       profitBar.x + profitBar.w * 0.5,
       profitBar.y + profitBar.h * 0.5 + 1
     );
@@ -2690,7 +2741,6 @@
       const tut = state.tutorial;
 
       if (tut.step === 0) {
-        // Opening step: point to the (i) info button and tap it
         const ix = infoBtn.x + infoBtn.w * 0.5;
         const iy = infoBtn.y + infoBtn.h * 0.5;
         const cycle = (tut.stepElapsed % 1.6) / 1.6;
@@ -2708,7 +2758,6 @@
         drawCartoonHand(ix, iy, pressing, cycle, true);
         drawTutorialCallout(ix - 70, iy + 48, 'Tap (i) to compare chips.', true);
       } else if (tut.step === 1) {
-        // Point to the money counter with "This is your money."
         const mx = moneyBox.x + 88;
         const my = moneyBox.y + moneyBox.h * 0.55;
         const bob = Math.sin(state.time * 6) * 5;
@@ -2723,7 +2772,6 @@
         drawCartoonHand(mx, my + bob, false, 0, false);
         drawTutorialCallout(mx + 42, my + 38, 'This is your money.', true);
       } else if (tut.step === 2) {
-        // Point to spot #1 with "Pick any chip you can afford and place it here."
         const targetSlot = state.slots[0];
         const affordableCards = cards.filter(c => state.money >= CHIP_TYPES[c.key].cost);
         const cardIdx = Math.floor(tut.stepElapsed / 2.4) % Math.max(1, affordableCards.length);
@@ -2784,7 +2832,6 @@
         drawCartoonHand(hx, hy, pressing, cycle, true);
         drawTutorialCallout(tx, ty + 44, 'Pick any chip you can afford and place it here.', true);
       } else if (tut.step === 3) {
-        // All spots unlocked; animate dragging the placed robot to another spot
         const fromIdx = state.slots.findIndex(s => s.robot !== null);
         const activeFromIdx = fromIdx >= 0 ? fromIdx : 0;
         const toIdx = activeFromIdx === 0 ? 1 : 0;
@@ -2844,9 +2891,8 @@
         ctx.restore();
 
         drawCartoonHand(hx, hy, pressing, cycle, true);
-        drawTutorialCallout((sx + tx) * 0.5, Math.max(sx, sy, ty) + 46, 'You can move or swap robots anytime.', true);
+        drawTutorialCallout((sx + tx) * 0.5, Math.max(sy, ty) + 46, 'You can move or swap robots anytime.', true);
       } else if (tut.step === 4) {
-        // Point at the red -$25 circle with "Missed boxes cost you."
         const ex = state.path.exitX;
         const ey = state.path.exitY;
         const bob = Math.sin(state.time * 7) * 5;
@@ -3019,7 +3065,7 @@
       return;
     }
 
-    // Animated Round 1 Pop-Down Demo Panels
+    // Animated Pop-Down Demo Panels (Fragile Alert + First-Time Chip Intros)
     if (state.activeDemo) {
       const demo = state.activeDemo;
       const ease = 1 - Math.pow(1 - demo.slide, 3);
@@ -3035,21 +3081,26 @@
       const targetCy = Math.max(compact ? 136 : 106, H * 0.5 - cardH * 0.5);
       const cy = -cardH + (targetCy + cardH) * ease;
 
-      const isFragileDemo = demo.kind === 'fragileShatter';
+      const isFragileDemo = demo.kind === 'fragileShatter' || demo.kind === 'lowIntro';
+      const isMidIntro = demo.kind === 'midIntro';
 
       ctx.fillStyle = '#fefce8';
-      ctx.strokeStyle = isFragileDemo ? '#ef4444' : '#f59e0b';
+      ctx.strokeStyle = isFragileDemo ? '#22c55e' : (isMidIntro ? '#3b82f6' : '#f59e0b');
       ctx.lineWidth = 4;
       roundRectPath(cx, cy, cardW, cardH, 22);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = isFragileDemo ? '#dc2626' : '#b91c1c';
+      ctx.fillStyle = isFragileDemo ? (demo.kind === 'lowIntro' ? '#15803d' : '#dc2626') : (isMidIntro ? '#1d4ed8' : '#b91c1c');
       ctx.font = `700 ${compact ? 19 : 22}px Fredoka, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(
-        isFragileDemo ? 'FRAGILE CARGO ALERT!' : 'HIGH CHIP: TAP SPLASH!',
+        demo.kind === 'lowIntro'
+          ? 'LOW CHIP: SLOW & CHEAP'
+          : (isMidIntro
+            ? 'MID CHIP: AUTO-TARGETS'
+            : (isFragileDemo ? 'FRAGILE CARGO ALERT!' : 'HIGH CHIP: TAP SPLASH!')),
         W * 0.5,
         cy + 28
       );
@@ -3057,11 +3108,14 @@
       ctx.fillStyle = '#334155';
       ctx.font = `600 ${compact ? 12.5 : 14}px Fredoka, sans-serif`;
       if (isFragileDemo) {
-        ctx.fillText('LOW (Green) hits up to 3 & shatters fragile (-$45)!', W * 0.5, cy + 52);
-        ctx.fillText('Use MID (Blue) or HIGH (Red) for Fragile cargo.', W * 0.5, cy + 70);
+        ctx.fillText('LOW (Green) hits up to 3 & slows boxes (never overheats).', W * 0.5, cy + 52);
+        ctx.fillText('Keep it off Fragile boxes — it shatters them (-$45)!', W * 0.5, cy + 70);
+      } else if (isMidIntro) {
+        ctx.fillText('MID (Blue) auto-targets and keeps Fragile boxes safe (+$12)!', W * 0.5, cy + 52);
+        ctx.fillText('Medium power: can overheat if you fire nonstop.', W * 0.5, cy + 70);
       } else {
-        ctx.fillText('Boxes are bunched up! Place HIGH ($400) and', W * 0.5, cy + 52);
-        ctx.fillText('TAP IT to unleash a 4-DMG Splash blast!', W * 0.5, cy + 70);
+        ctx.fillText('HIGH (Red) fires a big 4-DMG Splash when you TAP it!', W * 0.5, cy + 52);
+        ctx.fillText('Safe on Fragile boxes — high power overheats fast.', W * 0.5, cy + 70);
       }
 
       const stageX = cx + 16;
@@ -3154,6 +3208,34 @@
         ctx.fillStyle = '#86efac';
         ctx.font = '700 10.5px Fredoka, sans-serif';
         ctx.fillText('✓ MID & HIGH SAFE', stageX + stageW * 0.72, stageY + stageH - 11);
+      } else if (isMidIntro) {
+        const lx = stageX + stageW * 0.28;
+        const bx = stageX + stageW * 0.72;
+        const ry = stageY + stageH * 0.48;
+        drawRobotFace(lx, ry, 16, CHIP_TYPES.mid, 0.25, false);
+        if (cycle < 0.55) {
+          const p = cycle / 0.55;
+          drawCrateGraphic(bx, ry, 22, true, 1, 1, 0, false);
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(lx + 18 + (bx - lx - 28) * p, ry, 4, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          const burst = (cycle - 0.55) / 0.45;
+          for (let k = 0; k < 6; k++) {
+            const a = (Math.PI * 2 * k) / 6;
+            ctx.fillStyle = '#38bdf8';
+            ctx.beginPath();
+            ctx.arc(bx + Math.cos(a) * burst * 14, ry + Math.sin(a) * burst * 14, 2.8 * (1 - burst * 0.5), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#4ade80';
+          ctx.font = '700 12px Fredoka, sans-serif';
+          ctx.fillText('+$12!', bx, ry - 15);
+        }
+        ctx.fillStyle = '#93c5fd';
+        ctx.font = '700 11px Fredoka, sans-serif';
+        ctx.fillText('Auto-targets & safe on Fragile!', stageX + stageW * 0.5, stageY + stageH - 12);
       } else {
         const rx = stageX + stageW * 0.34;
         const ry = stageY + stageH * 0.54;
@@ -3322,22 +3404,23 @@
 
       ctx.fillStyle = '#334155';
       ctx.font = '600 15px Fredoka, sans-serif';
-      ctx.fillText('Earn as much money as you can in 5 rounds.', W * 0.5, cy + 112);
-      ctx.fillText('Pick a chip for each spot.', W * 0.5, cy + 134);
+      ctx.fillText('Scan each box to make money.', W * 0.5, cy + 108);
+      ctx.fillText('Earn as much as you can in 5 rounds.', W * 0.5, cy + 130);
+      ctx.fillText('Pick a chip for each spot.', W * 0.5, cy + 150);
 
       const keys = ['low', 'mid', 'high'];
       const colSpan = Math.min(168, (cardW - 36) / 3);
       keys.forEach((k, i) => {
         const spec = CHIP_TYPES[k];
         const rx = W * 0.5 + (i - 1) * colSpan;
-        drawRobotFace(rx, cy + 182, 18, spec);
+        drawRobotFace(rx, cy + 188, 18, spec);
         ctx.fillStyle = '#1e293b';
         ctx.font = '700 13px Fredoka, sans-serif';
-        ctx.fillText(`${spec.label} $${spec.cost}`, rx, cy + 214);
+        ctx.fillText(`${spec.label} $${spec.cost}`, rx, cy + 220);
 
         ctx.fillStyle = spec.darkColor;
         ctx.font = '600 11.5px Fredoka, sans-serif';
-        ctx.fillText(spec.shortDesc, rx, cy + 233);
+        ctx.fillText(spec.shortDesc, rx, cy + 239);
       });
 
       const btnW = 190;
@@ -3383,10 +3466,11 @@
       ctx.fillText(`ROUND ${state.roundIndex + 1} CLEAR!`, W * 0.5, cy + 72);
 
       const displayBest = Math.max(state.bestScore, state.money);
+      const effPct = computeEfficiency();
       ctx.fillStyle = '#334155';
       ctx.font = '600 16px Fredoka, sans-serif';
       ctx.fillText(`Cash: $${state.money}  ·  Best: $${displayBest}`, W * 0.5, cy + 112);
-      ctx.fillText(`Earned this round: +$${state.roundStats.earned}`, W * 0.5, cy + 142);
+      ctx.fillText(`Earned this round: +$${state.roundStats.earned}  ·  Eff: ${effPct}%`, W * 0.5, cy + 142);
       ctx.fillText(
         `Popped: ${state.roundStats.delivered}  ·  Missed: ${state.roundStats.missed}  ·  Broken: ${state.roundStats.broken}`,
         W * 0.5,
@@ -3462,6 +3546,13 @@
       ctx.strokeText(endTitle, W * 0.5, 82);
       ctx.fillText(endTitle, W * 0.5, 82);
 
+      // Optional reason subtitle (shown for specific game over cases)
+      if (!isWin && state.endReason) {
+        ctx.fillStyle = '#fca5a5';
+        ctx.font = '600 14px Fredoka, sans-serif';
+        ctx.fillText(state.endReason, W * 0.5, 110);
+      }
+
       // Final money in very large text under the title
       ctx.fillStyle = '#94a3b8';
       ctx.font = '700 15px Fredoka, sans-serif';
@@ -3474,12 +3565,12 @@
       const finalMoneyText = `$${state.money}`;
       ctx.strokeText(finalMoneyText, W * 0.5, 168);
       ctx.fillText(finalMoneyText, W * 0.5, 168);
-
-      // Best score + "NEW BEST!" badge if beaten this run
+      // Best score + Efficiency + "NEW BEST!" badge if beaten this run
       const displayBest = Math.max(state.bestScore, state.money);
+      const finalEff = computeEfficiency();
       ctx.fillStyle = '#e2e8f0';
       ctx.font = '700 19px Fredoka, sans-serif';
-      ctx.fillText(`Best Score: $${displayBest}`, W * 0.5, 214);
+      ctx.fillText(`Best Score: $${displayBest}  ·  Efficiency: ${finalEff}%`, W * 0.5, 214);
 
       if (state.beatBestThisRun) {
         const badgeW = 128;
@@ -3637,8 +3728,15 @@
     if (state.tutorial.active && state.tutorial.step === 2 && slotIdx === 0) {
       state.tutorial.placedSlot = 0;
       advanceTutorialStep(3);
-    } else if (spec.aimMode === 'pulse') {
-      triggerTip('aim', 'Tap High (Red) when boxes enter its ring to blast!', slot.x, slot.y - 42);
+    }
+
+    // Show a quick pop-down demo the first time each chip type is placed
+    if (chipKey === 'low' && !state.demosShown.lowIntro) {
+      triggerDemo('lowIntro');
+    } else if (chipKey === 'mid' && !state.demosShown.midIntro) {
+      triggerDemo('midIntro');
+    } else if (chipKey === 'high' && !state.demosShown.highIntro) {
+      triggerDemo('highIntro');
     }
     return true;
   }
@@ -3725,13 +3823,38 @@
       return;
     }
 
-    // Check Remove Bot ('✕') badge on currently selected robot
+    // Check Remove Bot ('✕' -> confirm 'REMOVE?') badge on currently selected robot
     const selSlot = state.slots[state.selectedPad];
     if (selSlot && selSlot.robot) {
+      // Allow tapping directly on the "COOL $XX" badge above an overheated robot
+      if (selSlot.robot.overheated && x >= selSlot.x - 40 && x <= selSlot.x + 40 && y >= selSlot.y - 46 && y <= selSlot.y - 16) {
+        const coolCost = selSlot.robot.type === 'mid' ? 25 : 50;
+        if (state.money >= coolCost) {
+          state.money -= coolCost;
+          selSlot.robot.overheated = false;
+          selSlot.robot.heat = 0;
+          selSlot.robot.warned = false;
+          sfx.cool();
+          spawnSteam(selSlot.x, selSlot.y, 8);
+          spawnFloatingText(selSlot.x, selSlot.y - 24, `-$${coolCost} COOLED`, '#38bdf8', 15);
+        } else {
+          sfx.miss();
+          spawnFloatingText(selSlot.x, selSlot.y - 24, `Need $${coolCost} to cool!`, '#ef4444', 14);
+        }
+        return;
+      }
+
       const remX = selSlot.x + 23;
       const remY = selSlot.y - 22;
-      if (Math.hypot(x - remX, y - remY) <= 17) {
+      const confirming = state.removeConfirm.slotIdx === state.selectedPad && state.removeConfirm.timer > 0;
+      if (confirming && x >= selSlot.x - 34 && x <= selSlot.x + 34 && y >= selSlot.y - 46 && y <= selSlot.y - 20) {
+        state.removeConfirm = { slotIdx: -1, timer: 0 };
         removeRobotFromSlot(state.selectedPad);
+        return;
+      }
+      if (Math.hypot(x - remX, y - remY) <= 17) {
+        state.removeConfirm = { slotIdx: state.selectedPad, timer: 3.0 };
+        sfx.click();
         return;
       }
     }
@@ -3784,10 +3907,6 @@
             spawnFloatingText(slot.x, slot.y - 24, `-$${coolCost} COOLED`, '#38bdf8', 15);
             return;
           }
-          const rSpec = CHIP_TYPES[slot.robot.type];
-          if (rSpec.aimMode === 'pulse' && !slot.robot.overheated && slot.robot.swapTimer <= 0 && slot.robot.fireCooldown <= 0.05) {
-            fireRobotWeapon(slot);
-          }
           state.drag = {
             active: true,
             kind: 'robot',
@@ -3822,29 +3941,40 @@
           break;
         }
       }
-    } else if (d.kind === 'robot' && moved > 18) {
-      for (let i = 0; i < state.slots.length; i++) {
-        if (i === d.fromSlot) continue;
-        const targetSlot = state.slots[i];
-        if (Math.hypot(x - targetSlot.x, y - targetSlot.y) <= 44) {
-          const fromSlot = state.slots[d.fromSlot];
-          const temp = targetSlot.robot;
-          targetSlot.robot = fromSlot.robot;
-          fromSlot.robot = temp;
-          if (targetSlot.robot) {
-            targetSlot.robot.swapTimer = 0;
-            targetSlot.robot.targetZone = { ...targetSlot.defaultZone };
+    } else if (d.kind === 'robot') {
+      if (moved > 18) {
+        for (let i = 0; i < state.slots.length; i++) {
+          if (i === d.fromSlot) continue;
+          const targetSlot = state.slots[i];
+          if (Math.hypot(x - targetSlot.x, y - targetSlot.y) <= 44) {
+            const fromSlot = state.slots[d.fromSlot];
+            const temp = targetSlot.robot;
+            targetSlot.robot = fromSlot.robot;
+            fromSlot.robot = temp;
+            if (targetSlot.robot) {
+              targetSlot.robot.swapTimer = 0;
+              targetSlot.robot.targetZone = { ...targetSlot.defaultZone };
+            }
+            if (fromSlot.robot) {
+              fromSlot.robot.swapTimer = 0;
+              fromSlot.robot.targetZone = { ...fromSlot.defaultZone };
+            }
+            state.selectedPad = i;
+            sfx.swap();
+            if (state.tutorial.active && state.tutorial.step === 3) {
+              advanceTutorialStep(4);
+            }
+            break;
           }
-          if (fromSlot.robot) {
-            fromSlot.robot.swapTimer = 0;
-            fromSlot.robot.targetZone = { ...fromSlot.defaultZone };
+        }
+      } else {
+        // Quick tap on a HIGH (red) robot triggers its splash blast (moving it does not)
+        const tappedSlot = state.slots[d.fromSlot];
+        if (tappedSlot && tappedSlot.robot) {
+          const rSpec = CHIP_TYPES[tappedSlot.robot.type];
+          if (rSpec.aimMode === 'pulse' && !tappedSlot.robot.overheated && tappedSlot.robot.swapTimer <= 0 && tappedSlot.robot.fireCooldown <= 0.05) {
+            fireRobotWeapon(tappedSlot);
           }
-          state.selectedPad = i;
-          sfx.swap();
-          if (state.tutorial.active && state.tutorial.step === 3) {
-            advanceTutorialStep(4);
-          }
-          break;
         }
       }
     }
