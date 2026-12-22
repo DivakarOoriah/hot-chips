@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Hot Chips — Edge AI Conveyor Defense</title>
+<title>Hot Chips — NodeRush Edition</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&display=swap');
 
@@ -41,9 +41,11 @@
 
 <script>
 /**
- * HOT CHIPS — Single-File 2D Cartoon Conveyor Turret Game (BTD Winding Track Edition)
- * Fixed 663x808 stage with uniform VIEW_SCALE scaling, guided tutorial, chip comparison card,
- * first-time chip demos, two-tap remove confirmation, and full-screen end page.
+ * HOT CHIPS — NodeRush Edition
+ * Single-File 2D Cartoon Conveyor Turret Game (Winding Track Edition)
+ * Fixed 663x808 stage with uniform VIEW_SCALE scaling, guided animated hand tutorial,
+ * (i) Chip Comparison modal, pop-down demos, 50% refund, bankruptcy trigger,
+ * tap-only HIGH blast, easy cooldown pill, and live Efficiency Score (0-100%).
  */
 (() => {
   'use strict';
@@ -139,9 +141,9 @@
   }
   const sfx = new SoundFX();
 
-  // --- GAME CONFIGURATION & CHIP SPECS (UNCHANGED NUMBERS) ---
+  // --- GAME CONFIGURATION & CHIP SPECS ---
   const STARTING_MONEY = 420;
-  const BEST_SCORE_STORAGE_KEY = 'hot_chips_best_score_v1';
+  const BEST_SCORE_STORAGE_KEY = 'noderush_hot_chips_best_score_v1';
 
   function loadBestScore() {
     try {
@@ -224,7 +226,7 @@
     }
   };
 
-  // 5-Round Difficulty Curve (unchanged numbers)
+  // 5-Round Difficulty Curve (48s each)
   const ROUNDS = [
     {
       num: 1,
@@ -352,8 +354,9 @@
     steamPuffs: [],
     tipsShown: { fragile: false, rush: false, overheat: false, aim: false },
     demosShown: { fragileShatter: false, highPulse: false, lowIntro: false, midIntro: false, highIntro: false },
-    onboardingDone: false,
     removeConfirm: { slotIdx: -1, timer: 0 },
+    endReason: '',
+    onboardingDone: false,
     infoModalOpen: false,
     infoOpenedByTutorial: false,
     infoPrevScreen: 'playing',
@@ -369,7 +372,6 @@
     roundStats: { delivered: 0, missed: 0, broken: 0, overheats: 0, earned: 0 },
     runTotals: { delivered: 0, missed: 0, broken: 0, overheats: 0 },
     beatBestThisRun: false,
-    endReason: '',
     endScreenAnim: 0,
     endConfetti: [],
     drag: {
@@ -408,7 +410,7 @@
   let W = 0;
   let H = 0;
   let DPR = 1;
-  // Fixed game size: everything is laid out at 663 x 808 and scaled as one piece.
+  // Fixed game size: everything is laid out at 663 x 808 and scaled uniformly.
   const GAME_W = 663;
   const GAME_H = 808;
   let VIEW_SCALE = 1;
@@ -466,171 +468,84 @@
     const isCompact = W < 740 || H < 540;
     state.ui.isCompact = isCompact;
 
-    let topPlayY = 0;
-    let botPlayY = 0;
+    const pad = 8;
+    const row1H = 44;
+    const row2H = 74;
+    const gap = 6;
+    const logoReserve = 96;
+    const moneyW = W - pad * 2 - logoReserve - 6;
 
-    if (isCompact) {
-      const pad = 8;
-      const row1H = 44;
-      const row2H = 74;
-      const gap = 6;
+    state.ui.moneyBox = { x: pad, y: pad, w: moneyW, h: row1H };
 
-      const logoReserve = W < 400 ? 78 : 96;
-      const moneyW = W - pad * 2 - logoReserve - 6;
+    const cardGap = 6;
+    const infoBtnW = 28;
+    const cardW = Math.floor((W - pad * 2 - infoBtnW - cardGap * 3) / 3);
+    const keys = ['low', 'mid', 'high'];
+    state.ui.cards = keys.map((key, idx) => ({
+      key,
+      x: pad + idx * (cardW + cardGap),
+      y: pad + row1H + gap,
+      w: cardW,
+      h: row2H
+    }));
+    state.ui.infoBtn = {
+      x: pad + 3 * (cardW + cardGap),
+      y: pad + row1H + gap,
+      w: infoBtnW,
+      h: row2H
+    };
 
-      state.ui.moneyBox = { x: pad, y: pad, w: moneyW, h: row1H };
+    const topPlayY = pad + row1H + gap + row2H + 10;
 
-      const cardGap = 6;
-      const infoBtnW = 28;
-      const cardW = Math.floor((W - pad * 2 - infoBtnW - cardGap * 3) / 3);
-      const keys = ['low', 'mid', 'high'];
-      state.ui.cards = keys.map((key, idx) => ({
-        key,
-        x: pad + idx * (cardW + cardGap),
-        y: pad + row1H + gap,
-        w: cardW,
-        h: row2H
-      }));
-      state.ui.infoBtn = {
-        x: pad + 3 * (cardW + cardGap),
-        y: pad + row1H + gap,
-        w: infoBtnW,
-        h: row2H
-      };
+    const botH1 = 28;
+    const botH2 = 38;
+    const yRow2 = H - pad - botH2;
+    const yRow1 = yRow2 - 6 - botH1;
 
-      topPlayY = pad + row1H + gap + row2H + 10;
+    state.ui.profitBar = { x: pad, y: yRow1, w: W - pad * 2, h: botH1 };
+    const speedW = 68;
+    const btnW = 36;
+    const btnGap = 5;
+    let curX = pad;
+    state.ui.speedBtn = { x: curX, y: yRow2, w: speedW, h: botH2 };
+    curX += speedW + btnGap;
+    state.ui.pauseBtn = { x: curX, y: yRow2, w: btnW, h: botH2 };
+    curX += btnW + btnGap;
+    state.ui.restartBtn = { x: curX, y: yRow2, w: btnW, h: botH2 };
+    curX += btnW + btnGap;
+    state.ui.muteBtn = { x: curX, y: yRow2, w: btnW, h: botH2 };
+    curX += btnW + btnGap;
+    state.ui.progressBar = { x: curX, y: yRow2, w: Math.max(76, W - curX - pad), h: botH2 };
 
-      const botH1 = 28;
-      const botH2 = 38;
-      const yRow2 = H - pad - botH2;
-      const yRow1 = yRow2 - 6 - botH1;
-
-      state.ui.profitBar = { x: pad, y: yRow1, w: W - pad * 2, h: botH1 };
-      const speedW = 68;
-      const btnW = 36;
-      const btnGap = 5;
-      let curX = pad;
-      state.ui.speedBtn = { x: curX, y: yRow2, w: speedW, h: botH2 };
-      curX += speedW + btnGap;
-      state.ui.pauseBtn = { x: curX, y: yRow2, w: btnW, h: botH2 };
-      curX += btnW + btnGap;
-      state.ui.restartBtn = { x: curX, y: yRow2, w: btnW, h: botH2 };
-      curX += btnW + btnGap;
-      state.ui.muteBtn = { x: curX, y: yRow2, w: btnW, h: botH2 };
-      curX += btnW + btnGap;
-      state.ui.progressBar = { x: curX, y: yRow2, w: Math.max(76, W - curX - pad), h: botH2 };
-
-      botPlayY = yRow1 - 10;
-    } else {
-      const pad = 14;
-      const topBarH = 78;
-
-      state.ui.moneyBox = { x: pad, y: pad, w: 148, h: topBarH };
-
-      const cardStartX = pad + 158;
-      const logoReserve = 165;
-      const infoBtnW = 34;
-      const availCardW = Math.min(540, W - cardStartX - logoReserve - infoBtnW - 10);
-      const cardGap = 10;
-      const cardW = Math.floor((availCardW - cardGap * 2) / 3);
-      const keys = ['low', 'mid', 'high'];
-      state.ui.cards = keys.map((key, idx) => ({
-        key,
-        x: cardStartX + idx * (cardW + cardGap),
-        y: pad,
-        w: cardW,
-        h: topBarH
-      }));
-      state.ui.infoBtn = {
-        x: cardStartX + 3 * (cardW + cardGap),
-        y: pad,
-        w: infoBtnW,
-        h: topBarH
-      };
-
-      topPlayY = pad + topBarH + 14;
-
-      const botH = 44;
-      const botY = H - pad - botH;
-      const btnGap = 8;
-      let curX = pad;
-      state.ui.speedBtn = { x: curX, y: botY, w: 94, h: botH };
-      curX += 94 + btnGap;
-      state.ui.pauseBtn = { x: curX, y: botY, w: 44, h: botH };
-      curX += 44 + btnGap;
-      state.ui.restartBtn = { x: curX, y: botY, w: 44, h: botH };
-      curX += 44 + btnGap;
-      state.ui.muteBtn = { x: curX, y: botY, w: 44, h: botH };
-      curX += 44 + 12;
-
-      const progW = Math.min(240, Math.max(165, W * 0.22));
-      state.ui.progressBar = { x: W - pad - progW, y: botY, w: progW, h: botH };
-
-      const profX = curX;
-      const profW = Math.max(140, state.ui.progressBar.x - profX - 12);
-      state.ui.profitBar = { x: profX, y: botY, w: profW, h: botH };
-
-      botPlayY = botY - 14;
-    }
-
+    const botPlayY = yRow1 - 10;
     const playH = Math.max(190, botPlayY - topPlayY);
-    const isPortraitTrack = W < 680;
-    state.path.beltWidth = isPortraitTrack ? 40 : 48;
+    state.path.beltWidth = 40;
 
-    let pts = [];
-    let slotConfigs = [];
+    const leftX = Math.max(46, W * 0.17);
+    const rightX = Math.min(W - 46, W * 0.83);
+    const midX = (leftX + rightX) * 0.5;
+    const y0 = topPlayY + 28;
+    const y1 = topPlayY + playH * 0.34;
+    const y2 = topPlayY + playH * 0.67;
+    const y3 = botPlayY - 30;
 
-    if (isPortraitTrack) {
-      const leftX = Math.max(46, W * 0.17);
-      const rightX = Math.min(W - 46, W * 0.83);
-      const midX = (leftX + rightX) * 0.5;
-      const y0 = topPlayY + 28;
-      const y1 = topPlayY + playH * 0.34;
-      const y2 = topPlayY + playH * 0.67;
-      const y3 = botPlayY - 30;
+    const pts = [
+      { x: leftX, y: y0 },
+      { x: rightX, y: y0 },
+      { x: rightX, y: y1 },
+      { x: leftX, y: y1 },
+      { x: leftX, y: y2 },
+      { x: rightX, y: y2 },
+      { x: rightX, y: y3 },
+      { x: midX, y: y3 }
+    ];
 
-      pts = [
-        { x: leftX, y: y0 },
-        { x: rightX, y: y0 },
-        { x: rightX, y: y1 },
-        { x: leftX, y: y1 },
-        { x: leftX, y: y2 },
-        { x: rightX, y: y2 },
-        { x: rightX, y: y3 },
-        { x: midX, y: y3 }
-      ];
-
-      slotConfigs = [
-        { x: midX, y: (y0 + y1) * 0.5, aimAngle: 0, zone: { x: rightX, y: y0 + 20 } },
-        { x: rightX - 54, y: (y1 + y2) * 0.5, aimAngle: Math.PI, zone: { x: leftX, y: y1 + 20 } },
-        { x: leftX + 54, y: (y1 + y2) * 0.5, aimAngle: 0, zone: { x: rightX, y: y2 + 20 } },
-        { x: midX + 34, y: (y2 + y3) * 0.5, aimAngle: 0, zone: { x: rightX - 18, y: y3 } }
-      ];
-    } else {
-      const leftX = Math.max(76, W * 0.10);
-      const rightX = Math.min(W - 95, W * 0.88);
-      const topY = topPlayY + playH * 0.18;
-      const midY = topPlayY + playH * 0.50;
-      const botY = topPlayY + playH * 0.82;
-
-      pts = [
-        { x: leftX, y: topY },
-        { x: rightX, y: topY },
-        { x: rightX, y: midY },
-        { x: leftX, y: midY },
-        { x: leftX, y: botY },
-        { x: rightX, y: botY }
-      ];
-
-      const col1 = leftX + (rightX - leftX) * 0.28;
-      const col2 = leftX + (rightX - leftX) * 0.72;
-      slotConfigs = [
-        { x: col1, y: (topY + midY) * 0.5, aimAngle: -Math.PI * 0.42, zone: { x: rightX - 24, y: topY } },
-        { x: col2, y: (topY + midY) * 0.5, aimAngle: Math.PI, zone: { x: rightX, y: (topY + midY) * 0.5 } },
-        { x: col1, y: (midY + botY) * 0.5, aimAngle: 0, zone: { x: leftX, y: (midY + botY) * 0.5 } },
-        { x: col2, y: (midY + botY) * 0.5, aimAngle: Math.PI * 0.35, zone: { x: rightX - 65, y: botY } }
-      ];
-    }
+    const slotConfigs = [
+      { x: midX, y: (y0 + y1) * 0.5, aimAngle: 0, zone: { x: rightX, y: y0 + 20 } },
+      { x: rightX - 54, y: (y1 + y2) * 0.5, aimAngle: Math.PI, zone: { x: leftX, y: y1 + 20 } },
+      { x: leftX + 54, y: (y1 + y2) * 0.5, aimAngle: 0, zone: { x: rightX, y: y2 + 20 } },
+      { x: midX + 34, y: (y2 + y3) * 0.5, aimAngle: 0, zone: { x: rightX - 18, y: y3 } }
+    ];
 
     computePathMetrics(pts);
 
@@ -651,6 +566,18 @@
   }
 
   // --- HELPER CALCULATIONS ---
+  function getEfficiencyScore() {
+    const earned = Math.max(0, state.totalBoxMoneyEarned);
+    const spawned = Math.max(1, state.totalSpawnedBoxMoney);
+    const profitRatio = Math.min(1, earned / spawned);
+    const delivered = state.runTotals.delivered + state.roundStats.delivered;
+    const missed = state.runTotals.missed + state.roundStats.missed;
+    const broken = state.runTotals.broken + state.roundStats.broken;
+    const totalHandled = delivered + missed + broken;
+    const accuracyRatio = totalHandled > 0 ? delivered / totalHandled : 1;
+    return Math.round((profitRatio * 0.55 + accuracyRatio * 0.45) * 100);
+  }
+
   function recordBestScore() {
     if (state.money > state.bestScore) {
       state.bestScore = state.money;
@@ -659,26 +586,9 @@
     }
   }
 
-  function computeEfficiency() {
-    const delivered = state.runTotals.delivered + state.roundStats.delivered;
-    const missed = state.runTotals.missed + state.roundStats.missed;
-    const broken = state.runTotals.broken + state.roundStats.broken;
-    const totalBoxes = delivered + missed + broken;
-    const profitRatio = state.totalSpawnedBoxMoney > 0
-      ? Math.max(0, Math.min(1, state.totalBoxMoneyEarned / state.totalSpawnedBoxMoney))
-      : 1;
-    const deliveryRatio = totalBoxes > 0
-      ? Math.max(0, Math.min(1, delivered / totalBoxes))
-      : 1;
-    const missPenalty = totalBoxes > 0 ? (missed + broken * 1.2) / totalBoxes : 0;
-    const raw = (profitRatio * 0.55 + deliveryRatio * 0.45 - missPenalty * 0.15) * 100;
-    return Math.round(Math.max(0, Math.min(100, raw)));
-  }
-
   function resetRunTotals() {
     state.runTotals = { delivered: 0, missed: 0, broken: 0, overheats: 0 };
     state.beatBestThisRun = false;
-    state.endReason = '';
     state.endScreenAnim = 0;
     state.endConfetti = [];
   }
@@ -704,11 +614,11 @@
       color: colors[idx % colors.length]
     }));
   }
-  function enterEndScreen(targetScreen, reason = '') {
+
+  function enterEndScreen(targetScreen) {
     accumulateRoundStats();
     recordBestScore();
     state.screen = targetScreen;
-    state.endReason = reason;
     state.endScreenAnim = 0;
     if (targetScreen === 'victory') {
       spawnEndConfetti();
@@ -791,6 +701,7 @@
     state.tipsShown = { fragile: false, rush: false, overheat: false, aim: false };
     state.demosShown = { fragileShatter: false, highPulse: false, lowIntro: false, midIntro: false, highIntro: false };
     state.removeConfirm = { slotIdx: -1, timer: 0 };
+    state.endReason = '';
     state.activeTip = null;
     state.tutorial = {
       active: true,
@@ -900,13 +811,13 @@
   function removeRobotFromSlot(slotIdx) {
     const slot = state.slots[slotIdx];
     if (!slot || !slot.robot) return;
-    const spec = CHIP_TYPES[slot.robot.type];
-    const refund = Math.floor(spec.cost * 0.5);
+    const refund = Math.floor(CHIP_TYPES[slot.robot.type].cost * 0.5);
     state.money += refund;
     sfx.remove();
     spawnParticles(slot.x, slot.y, '#94a3b8', 10, 105);
     spawnFloatingText(slot.x, slot.y - 24, `+$${refund} REFUND`, '#38bdf8', 15);
     slot.robot = null;
+    state.removeConfirm = { slotIdx: -1, timer: 0 };
     state.drag.active = false;
   }
 
@@ -1053,7 +964,7 @@
   function damageBox(box, dmg, fragileSafe, hitX, hitY, slowSpec = null) {
     if (box.done) return;
 
-    // Accuracy Trade-Off: Fragile boxes shatter (-$45) if struck by imprecise Low fire
+    // Fragile boxes shatter (-$45) if struck by imprecise Low fire
     if (box.fragile && !fragileSafe) {
       box.done = true;
       state.money = Math.max(0, state.money - 45);
@@ -1200,7 +1111,8 @@
         state.roundStats.overheats++;
         sfx.overheat();
         spawnSteam(slot.x, slot.y, 7);
-        triggerTip('overheat', `Overheated! Tap again ($50) or wait ${r.overheatTimer}s!`, slot.x, slot.y - 36);
+        const coolCost = r.type === 'mid' ? 25 : 50;
+        triggerTip('overheat', `Overheated! Tap COOL ($${coolCost}) or wait ${r.overheatTimer}s!`, slot.x, slot.y - 36);
       }
     }
   }
@@ -1492,16 +1404,16 @@
       }
     }
 
-    if (state.money < 0 && state.flyingCoins.length === 0) {
+    // Bankruptcy check: zero chips placed, no coins in flight, and money < cheapest chip ($100)
+    const hasAnyRobot = state.slots.some(s => s.robot !== null);
+    if (!hasAnyRobot && state.money < CHIP_TYPES.low.cost && state.flyingCoins.length === 0) {
+      state.endReason = 'No chips left and not enough money for a $100 chip.';
       enterEndScreen('game_over');
       return;
     }
-
-    // End the game if the player has no chips placed and cannot afford the cheapest chip
-    const hasAnyChip = state.slots.some(s => s.robot !== null);
-    const minChipCost = Math.min(...Object.values(CHIP_TYPES).map(c => c.cost));
-    if (!hasAnyChip && state.money < minChipCost && state.flyingCoins.length === 0) {
-      enterEndScreen('game_over', `No chips left and not enough money for a $${minChipCost} chip.`);
+    if (state.money < 0 && state.flyingCoins.length === 0) {
+      state.endReason = 'Ran out of funds.';
+      enterEndScreen('game_over');
       return;
     }
 
@@ -1532,34 +1444,13 @@
     ctx.closePath();
   }
 
-  function drawHaldenLogo(cx, cy, scale = 1, variant = 'pill') {
+  function drawNodeRushLogo(cx, cy, scale = 1, variant = 'pill') {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(scale, scale);
 
-    if (variant === 'badge') {
-      const bw = 148;
-      const bh = 46;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.2;
-      roundRectPath(-bw * 0.5, -bh * 0.5, bw, bh, 12);
-      ctx.fill();
-      ctx.stroke();
-
-      drawChipEmblem(-46, 0, 12);
-
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = '700 13px Fredoka, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('HALDEN', -26, -6.5);
-
-      ctx.fillStyle = '#38bdf8';
-      ctx.font = '700 11px Fredoka, sans-serif';
-      ctx.fillText('CHIPS', -26, 8);
-    } else if (variant === 'compact_badge') {
-      const bw = 84;
+    if (variant === 'compact_badge') {
+      const bw = 92;
       const bh = 44;
       ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
       ctx.strokeStyle = '#38bdf8';
@@ -1568,17 +1459,17 @@
       ctx.fill();
       ctx.stroke();
 
-      drawChipEmblem(-23, 0, 9.5);
+      drawChipEmblem(-27, 0, 9.5);
 
       ctx.fillStyle = '#f8fafc';
-      ctx.font = '700 10px Fredoka, sans-serif';
+      ctx.font = '700 9.5px Fredoka, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText('HALDEN', -9, -6);
+      ctx.fillText('NODERUSH', -13, -6);
 
       ctx.fillStyle = '#38bdf8';
-      ctx.font = '700 9.5px Fredoka, sans-serif';
-      ctx.fillText('CHIPS', -9, 6.5);
+      ctx.font = '700 9px Fredoka, sans-serif';
+      ctx.fillText('EDGE AI', -13, 6.5);
     } else {
       const pw = 196;
       const ph = 36;
@@ -1595,19 +1486,16 @@
       ctx.font = '700 13px Fredoka, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText('HALDEN', -54, 0.5);
-
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillText('CHIPS', 4, 0.5);
+      ctx.fillText('NODERUSH', -54, 0.5);
 
       ctx.fillStyle = '#facc15';
       ctx.beginPath();
-      ctx.arc(54, 0, 3, 0, Math.PI * 2);
+      ctx.arc(28, 0, 3, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '700 10px Fredoka, sans-serif';
-      ctx.fillText('AI', 62, 0.5);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 10.5px Fredoka, sans-serif';
+      ctx.fillText('AI', 37, 0.5);
     }
 
     ctx.restore();
@@ -1658,16 +1546,15 @@
     ctx.restore();
   }
 
-  function drawHaldenWatermark() {
+  function drawNodeRushWatermark() {
     const { points } = state.path;
     if (points.length < 4) return;
     const cx = W * 0.5;
     const cy = (points[0].y + points[points.length - 1].y) * 0.5;
-    const scale = state.ui.isCompact ? 0.85 : 1.15;
 
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.scale(scale, scale);
+    ctx.scale(0.88, 0.88);
     ctx.globalAlpha = 0.22;
 
     ctx.strokeStyle = '#574938';
@@ -1705,7 +1592,7 @@
     ctx.font = '700 18px Fredoka, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('HALDEN CHIPS', -56, -4);
+    ctx.fillText('NODERUSH', -56, -4);
 
     ctx.font = '700 9.5px Fredoka, sans-serif';
     ctx.fillText('EDGE AI SORTING FACILITY', -55, 12);
@@ -1739,7 +1626,7 @@
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
 
-    drawHaldenWatermark();
+    drawNodeRushWatermark();
   }
 
   function drawWindingTrack() {
@@ -2090,9 +1977,7 @@
 
         drawRobotFace(rx, ry, 21, spec, r.heat, r.overheated);
 
-        if (isSelected && state.screen === 'playing') {
-          const remX = slot.x + 23;
-          const remY = slot.y - 22;
+        if (isSelected && state.screen === 'playing' && !r.overheated) {
           const confirming = state.removeConfirm.slotIdx === idx && state.removeConfirm.timer > 0;
           ctx.save();
           if (confirming) {
@@ -2109,6 +1994,8 @@
             ctx.textBaseline = 'middle';
             ctx.fillText('REMOVE?', slot.x, slot.y - 33);
           } else {
+            const remX = slot.x + 23;
+            const remY = slot.y - 22;
             ctx.fillStyle = '#dc2626';
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 2;
@@ -2243,14 +2130,6 @@
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(p.x2, p.y2, 13 * (1.25 - alpha * 0.25), 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (p.kind === 'low_slow') {
-        ctx.fillStyle = '#4ade80';
-        ctx.strokeStyle = '#14532d';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
-        ctx.fill();
         ctx.stroke();
       } else if (p.kind === 'mid_beam') {
         ctx.fillStyle = '#38bdf8';
@@ -2406,7 +2285,7 @@
   }
 
   function drawHUD() {
-    const { isCompact, moneyBox, cards, infoBtn, speedBtn, pauseBtn, restartBtn, muteBtn, profitBar, progressBar } = state.ui;
+    const { moneyBox, cards, infoBtn, speedBtn, pauseBtn, restartBtn, muteBtn, profitBar, progressBar } = state.ui;
     const cfg = ROUNDS[state.roundIndex];
 
     // 1. Money Counter (Top-Left)
@@ -2418,7 +2297,7 @@
     ctx.fill();
     ctx.stroke();
 
-    const coinR = isCompact ? 13 : 16;
+    const coinR = 13;
     const coinX = moneyBox.x + coinR + 10;
     const coinY = moneyBox.y + moneyBox.h * 0.5;
     ctx.fillStyle = '#facc15';
@@ -2426,42 +2305,19 @@
     ctx.arc(coinX, coinY, coinR, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#713f12';
-    ctx.font = `700 ${isCompact ? 14 : 17}px Fredoka, sans-serif`;
+    ctx.font = '700 14px Fredoka, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('$', coinX, coinY + 1);
 
     ctx.fillStyle = '#fef08a';
-    ctx.font = `700 ${isCompact ? 18 : 23}px Fredoka, sans-serif`;
+    ctx.font = '700 18px Fredoka, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(`$${state.money}`, coinX + coinR + 8, coinY + 1);
     ctx.restore();
 
-    // 2. Top-Right "Halden Chips" Brand Badge + Live Size Label
-    if (isCompact) {
-      const badgeW = W < 400 ? 74 : 84;
-      const badgeX = W - 8 - badgeW * 0.5;
-      const badgeY = 8 + 22;
-      drawHaldenLogo(badgeX, badgeY, W < 400 ? 0.88 : 1.0, 'compact_badge');
-    } else {
-      drawHaldenLogo(W - 14 - 74, 14 + 23, 1.0, 'badge');
-    }
-
-    ctx.save();
-    const debugText = `${W}×${H}px`;
-    ctx.font = '600 10px monospace';
-    const dw = ctx.measureText(debugText).width + 10;
-    const dh = 16;
-    const dx = W - (isCompact ? 8 : 14) - dw;
-    const dy = (isCompact ? 8 : 14) + 47;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
-    roundRectPath(dx, dy, dw, dh, 4);
-    ctx.fill();
-    ctx.fillStyle = '#94a3b8';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(debugText, dx + dw * 0.5, dy + dh * 0.5 + 0.5);
-    ctx.restore();
+    // 2. Top-Right "NodeRush" Brand Badge
+    drawNodeRushLogo(W - 8 - 46, 8 + 22, 1.0, 'compact_badge');
 
     // 3. Three Chip Cards + Small "i" Comparison Info Button
     const maxReplaceRefund = state.slots.reduce((maxR, s) => {
@@ -2486,26 +2342,26 @@
       ctx.fill();
       ctx.stroke();
 
-      const headerH = isCompact ? 40 : 42;
-      const robotR = isCompact ? 11.5 : 13.5;
-      const robotX = c.x + (isCompact ? 18 : 22);
+      const headerH = 40;
+      const robotR = 11.5;
+      const robotX = c.x + 18;
       const robotY = c.y + headerH * 0.5 + 2;
 
       drawRobotFace(robotX, robotY, robotR, spec);
 
       ctx.fillStyle = '#0f172a';
-      ctx.font = `700 ${isCompact ? 13 : 15}px Fredoka, sans-serif`;
+      ctx.font = '700 13px Fredoka, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`$${spec.cost}`, robotX + robotR + 6, c.y + (isCompact ? 15 : 16));
+      ctx.fillText(`$${spec.cost}`, robotX + robotR + 6, c.y + 15);
 
       ctx.fillStyle = spec.darkColor;
-      ctx.font = `700 ${isCompact ? 10 : 12}px Fredoka, sans-serif`;
-      ctx.fillText(spec.label, robotX + robotR + 6, c.y + (isCompact ? 29 : 31));
+      ctx.font = '700 10px Fredoka, sans-serif';
+      ctx.fillText(spec.label, robotX + robotR + 6, c.y + 29);
 
-      const descPad = isCompact ? 5 : 6;
+      const descPad = 5;
       const descY = c.y + headerH + 2;
-      const descH = c.h - headerH - (isCompact ? 7 : 8);
+      const descH = c.h - headerH - 7;
       const descW = c.w - descPad * 2;
 
       ctx.fillStyle = spec.lightColor;
@@ -2513,7 +2369,7 @@
       ctx.fill();
 
       ctx.fillStyle = spec.darkColor;
-      ctx.font = `700 ${isCompact ? 9.5 : 11}px Fredoka, sans-serif`;
+      ctx.font = '700 9.5px Fredoka, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(spec.shortDesc, c.x + c.w * 0.5, descY + descH * 0.5 + 0.5);
@@ -2562,7 +2418,7 @@
     ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${isCompact ? 12 : 15}px Fredoka, sans-serif`;
+    ctx.font = '700 12px Fredoka, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`⏩${SPEEDS[state.speedIdx]}x`, sCx, sCy + 1);
@@ -2577,7 +2433,7 @@
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${isCompact ? 14 : 16}px Fredoka, sans-serif`;
+    ctx.font = '700 14px Fredoka, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(isPaused ? '▶' : '⏸', pauseBtn.x + pauseBtn.w * 0.5, pauseBtn.y + pauseBtn.h * 0.5 + 1);
@@ -2591,7 +2447,7 @@
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${isCompact ? 15 : 17}px Fredoka, sans-serif`;
+    ctx.font = '700 15px Fredoka, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('↻', restartBtn.x + restartBtn.w * 0.5, restartBtn.y + restartBtn.h * 0.5 + 1);
@@ -2605,15 +2461,15 @@
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${isCompact ? 14 : 16}px Fredoka, sans-serif`;
+    ctx.font = '700 14px Fredoka, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(sfx.muted ? '🔇' : '🔊', muteBtn.x + muteBtn.w * 0.5, muteBtn.y + muteBtn.h * 0.5 + 1);
     ctx.restore();
-    // 6. Bottom Best Score & Efficiency Bar
+
+    // 5. Bottom Best Score & Efficiency Bar
     const displayBest = Math.max(state.bestScore, state.money);
     const isNewBest = state.money > 0 && state.money >= state.bestScore && state.bestScore > STARTING_MONEY;
-    const effPct = computeEfficiency();
 
     ctx.save();
     ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
@@ -2624,17 +2480,17 @@
     ctx.stroke();
 
     ctx.fillStyle = '#fef08a';
-    ctx.font = `700 ${isCompact ? 13 : 15}px Fredoka, sans-serif`;
+    ctx.font = '700 13px Fredoka, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(
-      `Best: $${displayBest}  ·  Eff: ${effPct}%`,
+      `Best: $${displayBest}  ·  Eff: ${getEfficiencyScore()}%`,
       profitBar.x + profitBar.w * 0.5,
       profitBar.y + profitBar.h * 0.5 + 1
     );
     ctx.restore();
 
-    // 7. Bottom-Right Wave Progress Bar with Rush Flags
+    // 6. Bottom-Right Wave Progress Bar with Rush Flags
     const progress = Math.min(1, state.roundTime / cfg.duration);
     ctx.save();
     ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
@@ -2689,13 +2545,13 @@
     ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${isCompact ? 11 : 13}px Fredoka, sans-serif`;
+    ctx.font = '700 11px Fredoka, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`R${state.roundIndex + 1}/${ROUNDS.length}`, progressBar.x + progressBar.w * 0.5, progressBar.y + progressBar.h * 0.5 + 1);
     ctx.restore();
 
-    // 8. Active 3-Second Yellow Tip Bubble
+    // 7. Active 3-Second Yellow Tip Bubble
     if (state.activeTip) {
       const tip = state.activeTip;
       ctx.save();
@@ -2720,7 +2576,7 @@
       ctx.restore();
     }
 
-    // 9. Active Drag Ghost
+    // 8. Active Drag Ghost
     if (state.drag.active && (state.drag.kind === 'card' || state.drag.kind === 'robot')) {
       const spec = CHIP_TYPES[state.drag.chipType];
       ctx.save();
@@ -2729,7 +2585,7 @@
       ctx.restore();
     }
 
-    // 10. Guided Animated Hand Tutorial (Belt frozen until done or Skip)
+    // 9. Guided Animated Hand Tutorial (Belt frozen until done or Skip)
     state.ui.skipTutorialBtn = { x: 0, y: 0, w: 0, h: 0 };
     if (
       state.screen === 'playing' &&
@@ -2915,13 +2771,12 @@
   function drawOverlays() {
     if (state.screen === 'playing' && state.roundBannerTimer > 0 && !state.activeDemo && !state.tutorial.active) {
       const alpha = Math.min(1, state.roundBannerTimer * 2.2);
-      const compact = state.ui.isCompact;
       ctx.save();
       ctx.globalAlpha = alpha;
-      const bw = compact ? 190 : 230;
-      const bh = compact ? 42 : 48;
+      const bw = 190;
+      const bh = 42;
       const bx = W / 2 - bw / 2;
-      const by = compact ? 148 : 118;
+      const by = 148;
 
       ctx.fillStyle = 'rgba(38, 31, 24, 0.90)';
       ctx.strokeStyle = '#facc15';
@@ -2931,7 +2786,7 @@
       ctx.stroke();
 
       ctx.fillStyle = '#fef08a';
-      ctx.font = `700 ${compact ? 18 : 22}px Fredoka, sans-serif`;
+      ctx.font = '700 18px Fredoka, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(`ROUND ${state.roundIndex + 1} / ${ROUNDS.length}`, W / 2, by + bh / 2 + 1);
@@ -3069,7 +2924,6 @@
     if (state.activeDemo) {
       const demo = state.activeDemo;
       const ease = 1 - Math.pow(1 - demo.slide, 3);
-      const compact = state.ui.isCompact;
 
       ctx.save();
       ctx.fillStyle = `rgba(15, 23, 42, ${0.58 * ease})`;
@@ -3078,21 +2932,21 @@
       const cardW = Math.min(410, W - 26);
       const cardH = 264;
       const cx = W * 0.5 - cardW * 0.5;
-      const targetCy = Math.max(compact ? 136 : 106, H * 0.5 - cardH * 0.5);
+      const targetCy = Math.max(136, H * 0.5 - cardH * 0.5);
       const cy = -cardH + (targetCy + cardH) * ease;
 
       const isFragileDemo = demo.kind === 'fragileShatter' || demo.kind === 'lowIntro';
       const isMidIntro = demo.kind === 'midIntro';
 
       ctx.fillStyle = '#fefce8';
-      ctx.strokeStyle = isFragileDemo ? '#22c55e' : (isMidIntro ? '#3b82f6' : '#f59e0b');
+      ctx.strokeStyle = isFragileDemo ? (demo.kind === 'lowIntro' ? '#22c55e' : '#ef4444') : (isMidIntro ? '#3b82f6' : '#f59e0b');
       ctx.lineWidth = 4;
       roundRectPath(cx, cy, cardW, cardH, 22);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = isFragileDemo ? (demo.kind === 'lowIntro' ? '#15803d' : '#dc2626') : (isMidIntro ? '#1d4ed8' : '#b91c1c');
-      ctx.font = `700 ${compact ? 19 : 22}px Fredoka, sans-serif`;
+      ctx.font = '700 19px Fredoka, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(
@@ -3106,7 +2960,7 @@
       );
 
       ctx.fillStyle = '#334155';
-      ctx.font = `600 ${compact ? 12.5 : 14}px Fredoka, sans-serif`;
+      ctx.font = '600 12.5px Fredoka, sans-serif';
       if (isFragileDemo) {
         ctx.fillText('LOW (Green) hits up to 3 & slows boxes (never overheats).', W * 0.5, cy + 52);
         ctx.fillText('Keep it off Fragile boxes — it shatters them (-$45)!', W * 0.5, cy + 70);
@@ -3394,7 +3248,7 @@
       ctx.fill();
       ctx.stroke();
 
-      drawHaldenLogo(W * 0.5, cy + 32, 0.94, 'pill');
+      drawNodeRushLogo(W * 0.5, cy + 32, 0.94, 'pill');
 
       ctx.fillStyle = '#b91c1c';
       ctx.font = '700 34px Fredoka, sans-serif';
@@ -3404,23 +3258,22 @@
 
       ctx.fillStyle = '#334155';
       ctx.font = '600 15px Fredoka, sans-serif';
-      ctx.fillText('Scan each box to make money.', W * 0.5, cy + 108);
-      ctx.fillText('Earn as much as you can in 5 rounds.', W * 0.5, cy + 130);
-      ctx.fillText('Pick a chip for each spot.', W * 0.5, cy + 150);
+      ctx.fillText('Scan each box to make money.', W * 0.5, cy + 112);
+      ctx.fillText('Pick a chip for each spot.', W * 0.5, cy + 134);
 
       const keys = ['low', 'mid', 'high'];
       const colSpan = Math.min(168, (cardW - 36) / 3);
       keys.forEach((k, i) => {
         const spec = CHIP_TYPES[k];
         const rx = W * 0.5 + (i - 1) * colSpan;
-        drawRobotFace(rx, cy + 188, 18, spec);
+        drawRobotFace(rx, cy + 182, 18, spec);
         ctx.fillStyle = '#1e293b';
         ctx.font = '700 13px Fredoka, sans-serif';
-        ctx.fillText(`${spec.label} $${spec.cost}`, rx, cy + 220);
+        ctx.fillText(`${spec.label} $${spec.cost}`, rx, cy + 214);
 
         ctx.fillStyle = spec.darkColor;
         ctx.font = '600 11.5px Fredoka, sans-serif';
-        ctx.fillText(spec.shortDesc, rx, cy + 239);
+        ctx.fillText(spec.shortDesc, rx, cy + 233);
       });
 
       const btnW = 190;
@@ -3457,7 +3310,7 @@
       ctx.fill();
       ctx.stroke();
 
-      drawHaldenLogo(W * 0.5, cy + 32, 0.90, 'pill');
+      drawNodeRushLogo(W * 0.5, cy + 32, 0.90, 'pill');
 
       ctx.fillStyle = '#0f172a';
       ctx.font = '700 27px Fredoka, sans-serif';
@@ -3466,11 +3319,10 @@
       ctx.fillText(`ROUND ${state.roundIndex + 1} CLEAR!`, W * 0.5, cy + 72);
 
       const displayBest = Math.max(state.bestScore, state.money);
-      const effPct = computeEfficiency();
       ctx.fillStyle = '#334155';
       ctx.font = '600 16px Fredoka, sans-serif';
-      ctx.fillText(`Cash: $${state.money}  ·  Best: $${displayBest}`, W * 0.5, cy + 112);
-      ctx.fillText(`Earned this round: +$${state.roundStats.earned}  ·  Eff: ${effPct}%`, W * 0.5, cy + 142);
+      ctx.fillText(`Cash: $${state.money}  ·  Best: $${displayBest}  ·  Eff: ${getEfficiencyScore()}%`, W * 0.5, cy + 112);
+      ctx.fillText(`Earned this round: +$${state.roundStats.earned}`, W * 0.5, cy + 142);
       ctx.fillText(
         `Popped: ${state.roundStats.delivered}  ·  Missed: ${state.roundStats.missed}  ·  Broken: ${state.roundStats.broken}`,
         W * 0.5,
@@ -3532,10 +3384,8 @@
       ctx.translate(-W * 0.5, -H * 0.5);
       ctx.globalAlpha = Math.min(1, p * 2.2);
 
-      // Halden Chips branding pill at the top
-      drawHaldenLogo(W * 0.5, 32, 0.92, 'pill');
+      drawNodeRushLogo(W * 0.5, 32, 0.92, 'pill');
 
-      // Big title at the top
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = isWin ? '#22c55e' : '#ef4444';
@@ -3546,37 +3396,34 @@
       ctx.strokeText(endTitle, W * 0.5, 82);
       ctx.fillText(endTitle, W * 0.5, 82);
 
-      // Optional reason subtitle (shown for specific game over cases)
       if (!isWin && state.endReason) {
         ctx.fillStyle = '#fca5a5';
-        ctx.font = '600 14px Fredoka, sans-serif';
+        ctx.font = '600 13.5px Fredoka, sans-serif';
         ctx.fillText(state.endReason, W * 0.5, 110);
       }
 
-      // Final money in very large text under the title
       ctx.fillStyle = '#94a3b8';
       ctx.font = '700 15px Fredoka, sans-serif';
-      ctx.fillText('FINAL MONEY', W * 0.5, 126);
+      ctx.fillText('FINAL MONEY', W * 0.5, 134);
 
       ctx.fillStyle = '#fef08a';
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 5;
       ctx.font = '700 56px Fredoka, sans-serif';
       const finalMoneyText = `$${state.money}`;
-      ctx.strokeText(finalMoneyText, W * 0.5, 168);
-      ctx.fillText(finalMoneyText, W * 0.5, 168);
-      // Best score + Efficiency + "NEW BEST!" badge if beaten this run
+      ctx.strokeText(finalMoneyText, W * 0.5, 174);
+      ctx.fillText(finalMoneyText, W * 0.5, 174);
+
       const displayBest = Math.max(state.bestScore, state.money);
-      const finalEff = computeEfficiency();
       ctx.fillStyle = '#e2e8f0';
       ctx.font = '700 19px Fredoka, sans-serif';
-      ctx.fillText(`Best Score: $${displayBest}  ·  Efficiency: ${finalEff}%`, W * 0.5, 214);
+      ctx.fillText(`Best Score: $${displayBest}  ·  Efficiency: ${getEfficiencyScore()}%`, W * 0.5, 218);
 
       if (state.beatBestThisRun) {
         const badgeW = 128;
         const badgeH = 26;
         const badgeX = W * 0.5 - badgeW * 0.5;
-        const badgeY = 230;
+        const badgeY = 234;
         ctx.fillStyle = '#facc15';
         ctx.strokeStyle = '#854d0e';
         ctx.lineWidth = 2.5;
@@ -3589,39 +3436,18 @@
         ctx.fillText('NEW BEST!', W * 0.5, badgeY + badgeH * 0.5 + 0.5);
       }
 
-      // 4 big stat cards in a 2x2 grid (game-wide totals across all rounds)
       const gridW = 540;
       const gridGapX = 18;
       const gridGapY = 14;
       const statW = (gridW - gridGapX) * 0.5;
       const statH = 92;
       const gridStartX = W * 0.5 - gridW * 0.5;
-      const gridStartY = 268;
+      const gridStartY = 274;
       const statCards = [
-        {
-          label: 'BOXES DELIVERED',
-          val: state.runTotals.delivered,
-          accent: '#22c55e',
-          bg: 'rgba(20, 83, 45, 0.45)'
-        },
-        {
-          label: 'BOXES MISSED',
-          val: state.runTotals.missed,
-          accent: '#f97316',
-          bg: 'rgba(124, 45, 18, 0.45)'
-        },
-        {
-          label: 'BOXES BROKEN',
-          val: state.runTotals.broken,
-          accent: '#ef4444',
-          bg: 'rgba(127, 29, 29, 0.45)'
-        },
-        {
-          label: 'OVERHEATS',
-          val: state.runTotals.overheats,
-          accent: '#38bdf8',
-          bg: 'rgba(12, 74, 110, 0.45)'
-        }
+        { label: 'BOXES DELIVERED', val: state.runTotals.delivered, accent: '#22c55e', bg: 'rgba(20, 83, 45, 0.45)' },
+        { label: 'BOXES MISSED', val: state.runTotals.missed, accent: '#f97316', bg: 'rgba(124, 45, 18, 0.45)' },
+        { label: 'BOXES BROKEN', val: state.runTotals.broken, accent: '#ef4444', bg: 'rgba(127, 29, 29, 0.45)' },
+        { label: 'OVERHEATS', val: state.runTotals.overheats, accent: '#38bdf8', bg: 'rgba(12, 74, 110, 0.45)' }
       ];
 
       statCards.forEach((sc, i) => {
@@ -3646,11 +3472,10 @@
         ctx.fillText(sc.label, sx + statW * 0.5, sy + 68);
       });
 
-      // Big PLAY AGAIN button & smaller MAIN MENU button
       const playAgainW = 250;
       const playAgainH = 56;
       const playAgainX = W * 0.5 - playAgainW * 0.5;
-      const playAgainY = 486;
+      const playAgainY = 492;
       state.ui.playBtn = { x: playAgainX, y: playAgainY, w: playAgainW, h: playAgainH };
 
       ctx.fillStyle = '#22c55e';
@@ -3667,7 +3492,7 @@
       const menuBtnW = 166;
       const menuBtnH = 40;
       const menuBtnX = W * 0.5 - menuBtnW * 0.5;
-      const menuBtnY = 556;
+      const menuBtnY = 562;
       state.ui.mainMenuBtn = { x: menuBtnX, y: menuBtnY, w: menuBtnW, h: menuBtnH };
 
       ctx.fillStyle = '#334155';
@@ -3730,7 +3555,6 @@
       advanceTutorialStep(3);
     }
 
-    // Show a quick pop-down demo the first time each chip type is placed
     if (chipKey === 'low' && !state.demosShown.lowIntro) {
       triggerDemo('lowIntro');
     } else if (chipKey === 'mid' && !state.demosShown.midIntro) {
@@ -3792,14 +3616,12 @@
       return;
     }
 
-    // Check Tutorial Skip button
     if (state.tutorial.active && state.ui.skipTutorialBtn.w > 0 && hitRect(x, y, state.ui.skipTutorialBtn)) {
       sfx.click();
       skipTutorial();
       return;
     }
 
-    // Check "i" Info Comparison button
     if (hitRect(x, y, state.ui.infoBtn)) {
       const fromTut = state.tutorial.active && state.tutorial.step === 0;
       openInfoModal(fromTut);
@@ -3823,35 +3645,37 @@
       return;
     }
 
-    // Check Remove Bot ('✕' -> confirm 'REMOVE?') badge on currently selected robot
-    const selSlot = state.slots[state.selectedPad];
-    if (selSlot && selSlot.robot) {
-      // Allow tapping directly on the "COOL $XX" badge above an overheated robot
-      if (selSlot.robot.overheated && x >= selSlot.x - 40 && x <= selSlot.x + 40 && y >= selSlot.y - 46 && y <= selSlot.y - 16) {
-        const coolCost = selSlot.robot.type === 'mid' ? 25 : 50;
+    // Check COOL badge on any overheated robot first so it's effortless to tap
+    for (let i = 0; i < state.slots.length; i++) {
+      const slot = state.slots[i];
+      if (slot.robot && slot.robot.overheated && x >= slot.x - 42 && x <= slot.x + 42 && y >= slot.y - 48 && y <= slot.y - 14) {
+        const coolCost = slot.robot.type === 'mid' ? 25 : 50;
         if (state.money >= coolCost) {
           state.money -= coolCost;
-          selSlot.robot.overheated = false;
-          selSlot.robot.heat = 0;
-          selSlot.robot.warned = false;
+          slot.robot.overheated = false;
+          slot.robot.heat = 0;
+          slot.robot.warned = false;
           sfx.cool();
-          spawnSteam(selSlot.x, selSlot.y, 8);
-          spawnFloatingText(selSlot.x, selSlot.y - 24, `-$${coolCost} COOLED`, '#38bdf8', 15);
+          spawnSteam(slot.x, slot.y, 8);
+          spawnFloatingText(slot.x, slot.y - 24, `-$${coolCost} COOLED`, '#38bdf8', 15);
         } else {
           sfx.miss();
-          spawnFloatingText(selSlot.x, selSlot.y - 24, `Need $${coolCost} to cool!`, '#ef4444', 14);
+          spawnFloatingText(slot.x, slot.y - 24, `Need $${coolCost} to cool!`, '#ef4444', 14);
         }
         return;
       }
+    }
 
-      const remX = selSlot.x + 23;
-      const remY = selSlot.y - 22;
+    // Check Remove Bot ('✕' -> confirm 'REMOVE?') badge on currently selected robot
+    const selSlot = state.slots[state.selectedPad];
+    if (selSlot && selSlot.robot && !selSlot.robot.overheated) {
       const confirming = state.removeConfirm.slotIdx === state.selectedPad && state.removeConfirm.timer > 0;
       if (confirming && x >= selSlot.x - 34 && x <= selSlot.x + 34 && y >= selSlot.y - 46 && y <= selSlot.y - 20) {
-        state.removeConfirm = { slotIdx: -1, timer: 0 };
         removeRobotFromSlot(state.selectedPad);
         return;
       }
+      const remX = selSlot.x + 23;
+      const remY = selSlot.y - 22;
       if (Math.hypot(x - remX, y - remY) <= 17) {
         state.removeConfirm = { slotIdx: state.selectedPad, timer: 3.0 };
         sfx.click();
@@ -3896,17 +3720,6 @@
         }
         if (slot.robot) {
           state.selectedPad = i;
-          const coolCost = slot.robot.type === 'mid' ? 25 : 50;
-          if (slot.robot.overheated && state.money >= coolCost) {
-            state.money -= coolCost;
-            slot.robot.overheated = false;
-            slot.robot.heat = 0;
-            slot.robot.warned = false;
-            sfx.cool();
-            spawnSteam(slot.x, slot.y, 8);
-            spawnFloatingText(slot.x, slot.y - 24, `-$${coolCost} COOLED`, '#38bdf8', 15);
-            return;
-          }
           state.drag = {
             active: true,
             kind: 'robot',
@@ -3989,16 +3802,18 @@
         canvas.setPointerCapture(e.pointerId);
       }
     } catch (_) {
-      // Ignore pointer capture errors in restricted iframes
+      // Ignore pointer capture errors
     }
     const rect = canvas.getBoundingClientRect();
     handlePointerDown((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE);
   }, { passive: false });
+
   window.addEventListener('pointermove', e => {
     if (state.drag.active) e.preventDefault();
     const rect = canvas.getBoundingClientRect();
     handlePointerMove((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE);
   }, { passive: false });
+
   window.addEventListener('pointerup', e => {
     try {
       if (canvas.releasePointerCapture && e.pointerId !== undefined && canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
@@ -4010,16 +3825,15 @@
     const rect = canvas.getBoundingClientRect();
     handlePointerUp((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE);
   });
+
   window.addEventListener('pointercancel', e => {
     const rect = canvas.getBoundingClientRect();
     handlePointerUp((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE);
   });
-  canvas.addEventListener('touchstart', e => {
-    e.preventDefault();
-  }, { passive: false });
-  canvas.addEventListener('touchmove', e => {
-    e.preventDefault();
-  }, { passive: false });
+
+  canvas.addEventListener('touchstart', e => { e.preventDefault(); }, { passive: false });
+  canvas.addEventListener('touchmove', e => { e.preventDefault(); }, { passive: false });
+
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape' && state.infoModalOpen) {
       closeInfoModal();
@@ -4031,6 +3845,7 @@
       if ((state.screen === 'playing' || state.screen === 'paused') && !state.infoModalOpen) togglePause();
     }
   });
+
   window.addEventListener('resize', resize);
 
   // --- MAIN RENDER LOOP ---
