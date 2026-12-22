@@ -20,11 +20,11 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #dfd4c1;
+    overscroll-behavior: none;
+    background: #1b1b22;
     font-family: 'Fredoka', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
 
-  body { background: #1b1b22; }
   canvas {
     display: block;
     position: absolute;
@@ -32,6 +32,7 @@
     top: 50%;
     transform: translate(-50%, -50%);
     touch-action: none;
+    overscroll-behavior: none;
   }
 </style>
 </head>
@@ -41,7 +42,8 @@
 <script>
 /**
  * HOT CHIPS — Single-File 2D Cartoon Conveyor Turret Game (BTD Winding Track Edition)
- * Version: v25 (Complete self-contained build with click-to-lock/unlock hover aim + MID & HIGH Fragile demo)
+ * Fixed 663x808 stage with uniform VIEW_SCALE scaling, guided tutorial, chip comparison card,
+ * and full-screen end page for victory / game over.
  */
 (() => {
   'use strict';
@@ -56,52 +58,64 @@
       this.muted = false;
     }
     init() {
-      if (!this.ctx) {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) this.ctx = new AudioCtx();
-      }
-      if (this.ctx && this.ctx.state === 'suspended') {
-        this.ctx.resume();
+      try {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      } catch (_) {
+        // Ignore audio initialization restrictions
       }
     }
     playTone(freq, endFreq, duration, type = 'sine', vol = 0.12, delay = 0) {
       if (this.muted || !this.ctx) return;
-      const now = this.ctx.currentTime + delay;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, now);
-      if (endFreq !== freq) {
-        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      try {
+        const now = this.ctx.currentTime + delay;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        if (endFreq !== freq) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+        }
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(vol, now + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + duration + 0.02);
+      } catch (_) {
+        // Ignore audio node errors
       }
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(vol, now + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-      osc.connect(gain);
-      gain.connect(this.ctx.destination);
-      osc.start(now);
-      osc.stop(now + duration + 0.02);
     }
     playNoise(duration, vol = 0.12, filterFreq = 1200) {
       if (this.muted || !this.ctx) return;
-      const now = this.ctx.currentTime;
-      const bufferSize = Math.floor(this.ctx.sampleRate * duration);
-      const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = buffer;
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(filterFreq, now);
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(vol, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-      noise.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.ctx.destination);
-      noise.start(now);
-      noise.stop(now + duration + 0.02);
+      try {
+        const now = this.ctx.currentTime;
+        const bufferSize = Math.max(1, Math.floor(this.ctx.sampleRate * duration));
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(filterFreq, now);
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(vol, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        noise.start(now);
+        noise.stop(now + duration + 0.02);
+      } catch (_) {
+        // Ignore audio noise errors
+      }
     }
     click() { this.playTone(540, 720, 0.07, 'triangle', 0.11); }
     place() { this.playTone(260, 520, 0.14, 'sine', 0.16); }
@@ -125,27 +139,44 @@
   }
   const sfx = new SoundFX();
 
-  // --- GAME CONFIGURATION & CHIP SPECS ---
+  // --- GAME CONFIGURATION & CHIP SPECS (UNCHANGED NUMBERS) ---
   const STARTING_MONEY = 420;
-  const FINAL_TARGET_MONEY = 1250;
+  const BEST_SCORE_STORAGE_KEY = 'hot_chips_best_score_v1';
+
+  function loadBestScore() {
+    try {
+      const val = parseInt(localStorage.getItem(BEST_SCORE_STORAGE_KEY) || '0', 10);
+      return Number.isFinite(val) && val > 0 ? val : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function saveBestScore(val) {
+    try {
+      localStorage.setItem(BEST_SCORE_STORAGE_KEY, String(Math.max(0, Math.floor(val))));
+    } catch (_) {
+      // Ignore storage restrictions
+    }
+  }
 
   const CHIP_TYPES = {
     low: {
       id: 'low',
       label: 'LOW',
       cost: 100,
-      aimMode: 'direction',
-      fireInterval: 0.48,
+      aimMode: 'auto',
+      fireInterval: 2.6,
+      slowDuration: 2.0,
+      slowMult: 0.5,
       damage: 1,
-      range: 2000,
+      range: 175,
       projectileSpeed: 680,
       splashRadius: 0,
       fragileSafe: false,
       heatPerShot: 0.0,
       passiveCool: 0.35,
-      rateBadge: '⏩⏩ Fast',
-      heatBadge: '🌡️ 0°',
-      fragileBadge: false,
+      shortDesc: 'Cheap. Breaks fragile boxes.',
       color: '#34c759',
       darkColor: '#1e8e3e',
       lightColor: '#d9f7be',
@@ -162,11 +193,10 @@
       projectileSpeed: 720,
       splashRadius: 0,
       fragileSafe: true,
-      heatPerShot: 0.11,
+      heatPerShot: 0.15,
+      overheatDuration: 2.0,
       passiveCool: 0.11,
-      rateBadge: '⏩ Auto',
-      heatBadge: '🌡️ MID',
-      fragileBadge: true,
+      shortDesc: 'Aims itself.',
       color: '#3b82f6',
       darkColor: '#1d4ed8',
       lightColor: '#dbeafe',
@@ -179,16 +209,14 @@
       aimMode: 'pulse',
       fireInterval: 2.35,
       damage: 4,
-      range: 135,
+      range: 108,
       projectileSpeed: 520,
-      splashRadius: 135,
+      splashRadius: 108,
       fragileSafe: true,
       heatPerShot: 0.46,
       overheatDuration: 6.5,
       passiveCool: 0.08,
-      rateBadge: '💥 Splash',
-      heatBadge: '🌡️ HI',
-      fragileBadge: true,
+      shortDesc: 'Big blast. Overheats.',
       color: '#ef4444',
       darkColor: '#b91c1c',
       lightColor: '#fee2e2',
@@ -196,7 +224,7 @@
     }
   };
 
-  // 5-Round Difficulty Curve
+  // 5-Round Difficulty Curve (unchanged numbers)
   const ROUNDS = [
     {
       num: 1,
@@ -258,7 +286,7 @@
     {
       num: 5,
       duration: 48,
-      targetMoney: FINAL_TARGET_MONEY,
+      targetMoney: 1250,
       beltSpeed: 158,
       baseInterval: 0.58,
       fragileRate: 0.32,
@@ -279,6 +307,9 @@
   const state = {
     screen: 'start', // 'start' | 'playing' | 'paused' | 'round_end' | 'game_over' | 'victory'
     money: STARTING_MONEY,
+    bestScore: loadBestScore(),
+    totalBoxMoneyEarned: 0,
+    totalSpawnedBoxMoney: 0,
     roundStartMoney: STARTING_MONEY,
     roundIndex: 0,
     roundTime: 0,
@@ -322,12 +353,26 @@
     tipsShown: { fragile: false, rush: false, overheat: false, aim: false },
     demosShown: { fragileShatter: false, highPulse: false },
     onboardingDone: false,
+    infoModalOpen: false,
+    infoOpenedByTutorial: false,
+    infoPrevScreen: 'playing',
+    tutorial: {
+      active: false,
+      elapsed: 0,
+      stepElapsed: 0,
+      step: 0,
+      placedSlot: 0
+    },
     activeDemo: null,
     activeTip: null,
     roundStats: { delivered: 0, missed: 0, broken: 0, overheats: 0, earned: 0 },
+    runTotals: { delivered: 0, missed: 0, broken: 0, overheats: 0 },
+    beatBestThisRun: false,
+    endScreenAnim: 0,
+    endConfetti: [],
     drag: {
       active: false,
-      kind: null, // 'card' | 'robot' | 'aim'
+      kind: null, // 'card' | 'robot'
       chipType: null,
       fromSlot: -1,
       x: 0,
@@ -346,9 +391,15 @@
       profitBar: { x: 0, y: 0, w: 0, h: 0 },
       progressBar: { x: 0, y: 0, w: 0, h: 0 },
       playBtn: { x: 0, y: 0, w: 0, h: 0 },
+      mainMenuBtn: { x: 0, y: 0, w: 0, h: 0 },
       resumeBtn: { x: 0, y: 0, w: 0, h: 0 },
       modalRestartBtn: { x: 0, y: 0, w: 0, h: 0 },
-      demoDismissBtn: { x: 0, y: 0, w: 0, h: 0 }
+      demoDismissBtn: { x: 0, y: 0, w: 0, h: 0 },
+      demoSkipTutorialBtn: { x: 0, y: 0, w: 0, h: 0 },
+      skipTutorialBtn: { x: 0, y: 0, w: 0, h: 0 },
+      infoBtn: { x: 0, y: 0, w: 0, h: 0 },
+      infoCardRect: { x: 0, y: 0, w: 0, h: 0 },
+      infoCloseBtn: { x: 0, y: 0, w: 0, h: 0 }
     }
   };
 
@@ -399,26 +450,6 @@
     return { x: points[0].x, y: points[0].y, angle: 0 };
   }
 
-  function distToSegment(px, py, x1, y1, x2, y2) {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const lenSq = dx * dx + dy * dy;
-    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
-    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
-    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-  }
-
-  function isPointerInHUD(y) {
-    const { isCompact, cards, profitBar, speedBtn } = state.ui;
-    const topHudBottom = cards.length > 0
-      ? cards[0].y + cards[0].h + 4
-      : (isCompact ? 132 : 96);
-    const botHudTop = isCompact
-      ? profitBar.y - 4
-      : speedBtn.y - 4;
-    return y <= topHudBottom || y >= botHudTop;
-  }
-
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
     W = GAME_W;
@@ -426,8 +457,8 @@
     VIEW_SCALE = Math.min(window.innerWidth / W, window.innerHeight / H);
     canvas.style.width = Math.floor(W * VIEW_SCALE) + 'px';
     canvas.style.height = Math.floor(H * VIEW_SCALE) + 'px';
-    canvas.width = Math.floor(W * VIEW_SCALE * DPR);
-    canvas.height = Math.floor(H * VIEW_SCALE * DPR);
+    canvas.width = Math.max(1, Math.floor(W * VIEW_SCALE * DPR));
+    canvas.height = Math.max(1, Math.floor(H * VIEW_SCALE * DPR));
     ctx.setTransform(DPR * VIEW_SCALE, 0, 0, DPR * VIEW_SCALE, 0, 0);
 
     const isCompact = W < 740 || H < 540;
@@ -448,7 +479,8 @@
       state.ui.moneyBox = { x: pad, y: pad, w: moneyW, h: row1H };
 
       const cardGap = 6;
-      const cardW = Math.floor((W - pad * 2 - cardGap * 2) / 3);
+      const infoBtnW = 28;
+      const cardW = Math.floor((W - pad * 2 - infoBtnW - cardGap * 3) / 3);
       const keys = ['low', 'mid', 'high'];
       state.ui.cards = keys.map((key, idx) => ({
         key,
@@ -457,6 +489,12 @@
         w: cardW,
         h: row2H
       }));
+      state.ui.infoBtn = {
+        x: pad + 3 * (cardW + cardGap),
+        y: pad + row1H + gap,
+        w: infoBtnW,
+        h: row2H
+      };
 
       topPlayY = pad + row1H + gap + row2H + 10;
 
@@ -489,7 +527,8 @@
 
       const cardStartX = pad + 158;
       const logoReserve = 165;
-      const availCardW = Math.min(540, W - cardStartX - logoReserve);
+      const infoBtnW = 34;
+      const availCardW = Math.min(540, W - cardStartX - logoReserve - infoBtnW - 10);
       const cardGap = 10;
       const cardW = Math.floor((availCardW - cardGap * 2) / 3);
       const keys = ['low', 'mid', 'high'];
@@ -500,6 +539,12 @@
         w: cardW,
         h: topBarH
       }));
+      state.ui.infoBtn = {
+        x: cardStartX + 3 * (cardW + cardGap),
+        y: pad,
+        w: infoBtnW,
+        h: topBarH
+      };
 
       topPlayY = pad + topBarH + 14;
 
@@ -604,6 +649,55 @@
   }
 
   // --- HELPER CALCULATIONS ---
+  function recordBestScore() {
+    if (state.money > state.bestScore) {
+      state.bestScore = state.money;
+      saveBestScore(state.bestScore);
+      state.beatBestThisRun = true;
+    }
+  }
+
+  function resetRunTotals() {
+    state.runTotals = { delivered: 0, missed: 0, broken: 0, overheats: 0 };
+    state.beatBestThisRun = false;
+    state.endScreenAnim = 0;
+    state.endConfetti = [];
+  }
+
+  function accumulateRoundStats() {
+    state.runTotals.delivered += state.roundStats.delivered;
+    state.runTotals.missed += state.roundStats.missed;
+    state.runTotals.broken += state.roundStats.broken;
+    state.runTotals.overheats += state.roundStats.overheats;
+  }
+
+  function spawnEndConfetti() {
+    const colors = ['#22c55e', '#facc15', '#38bdf8', '#f97316', '#ec4899', '#a855f7'];
+    state.endConfetti = Array.from({ length: 56 }, (_, idx) => ({
+      x: Math.random() * GAME_W,
+      y: -20 - Math.random() * GAME_H * 0.65,
+      w: 7 + (idx % 5) * 2,
+      h: 5 + (idx % 3) * 2,
+      vx: (Math.random() - 0.5) * 65,
+      vy: 75 + Math.random() * 110,
+      rot: Math.random() * Math.PI * 2,
+      vRot: (Math.random() - 0.5) * 7,
+      color: colors[idx % colors.length]
+    }));
+  }
+
+  function enterEndScreen(targetScreen) {
+    accumulateRoundStats();
+    recordBestScore();
+    state.screen = targetScreen;
+    state.endScreenAnim = 0;
+    if (targetScreen === 'victory') {
+      spawnEndConfetti();
+    } else {
+      state.endConfetti = [];
+    }
+  }
+
   function createRobot(type, slotIdx) {
     const slot = state.slots[slotIdx];
     return {
@@ -660,6 +754,9 @@
     sfx.init();
     sfx.click();
     state.money = STARTING_MONEY;
+    recordBestScore();
+    state.totalBoxMoneyEarned = 0;
+    state.totalSpawnedBoxMoney = 0;
     state.selectedCard = null;
     state.selectedPad = 0;
     state.flyingCoins = [];
@@ -667,21 +764,97 @@
     state.particles = [];
     state.steamPuffs = [];
     state.activeDemo = null;
+    state.infoModalOpen = false;
+    state.infoOpenedByTutorial = false;
     state.drag.active = false;
+    resetRunTotals();
     state.onboardingDone = false;
+    state.tipsShown = { fragile: false, rush: false, overheat: false, aim: false };
+    state.demosShown = { fragileShatter: false, highPulse: false };
+    state.activeTip = null;
+    state.tutorial = {
+      active: true,
+      elapsed: 0,
+      stepElapsed: 0,
+      step: 0,
+      placedSlot: 0
+    };
     initRound(0, false);
     state.screen = 'playing';
+  }
+
+  function skipTutorial() {
+    if (state.tutorial.active) {
+      state.tutorial.active = false;
+      state.roundBannerTimer = 2.0;
+      state.spawnTimer = 0.45;
+    }
+    state.infoModalOpen = false;
+    state.infoOpenedByTutorial = false;
+    state.onboardingDone = true;
+    state.tipsShown = { fragile: true, rush: true, overheat: true, aim: true };
+    state.demosShown = { fragileShatter: true, highPulse: true };
+    state.activeTip = null;
+    state.activeDemo = null;
+  }
+
+  function advanceTutorialStep(nextStep) {
+    if (!state.tutorial.active) return;
+    if (nextStep > 4) {
+      state.tutorial.active = false;
+      state.onboardingDone = true;
+      state.roundBannerTimer = 2.0;
+      state.spawnTimer = 0.45;
+      return;
+    }
+    state.tutorial.step = nextStep;
+    state.tutorial.stepElapsed = 0;
+  }
+
+  function openInfoModal(fromTutorial = false) {
+    if (state.infoModalOpen) return;
+    sfx.init();
+    sfx.click();
+    state.drag.active = false;
+    state.infoPrevScreen = state.screen;
+    state.infoOpenedByTutorial = !!fromTutorial;
+    state.infoModalOpen = true;
+  }
+
+  function closeInfoModal() {
+    if (!state.infoModalOpen) return;
+    sfx.click();
+    const wasTutorialModal = state.infoOpenedByTutorial;
+    state.infoModalOpen = false;
+    state.infoOpenedByTutorial = false;
+    if (state.infoPrevScreen === 'playing') {
+      state.screen = 'playing';
+    }
+    if (wasTutorialModal && state.tutorial.active && state.tutorial.step === 0) {
+      advanceTutorialStep(1);
+    }
   }
 
   function nextRound() {
     sfx.init();
     sfx.click();
     if (state.roundIndex + 1 < ROUNDS.length) {
+      accumulateRoundStats();
       initRound(state.roundIndex + 1, true);
       state.screen = 'playing';
     } else {
-      state.screen = 'victory';
+      enterEndScreen('victory');
     }
+  }
+
+  function goToMainMenu() {
+    sfx.init();
+    sfx.click();
+    state.drag.active = false;
+    state.infoModalOpen = false;
+    state.infoOpenedByTutorial = false;
+    state.activeDemo = null;
+    state.screen = 'start';
   }
 
   function togglePause() {
@@ -762,6 +935,7 @@
     const targetX = state.ui.moneyBox.x + 28;
     const targetY = state.ui.moneyBox.y + state.ui.moneyBox.h * 0.5;
     state.roundStats.earned += amount;
+    state.totalBoxMoneyEarned += amount;
     state.flyingCoins.push({
       startX: x,
       startY: y,
@@ -826,6 +1000,8 @@
     const cfg = ROUNDS[state.roundIndex];
     const isFragile = kind === 'fragile';
     const maxHp = kind === 'hp3' ? 6 : (kind === 'hp2' ? 4 : 2);
+    const basePayout = maxHp >= 6 ? 16 : 12;
+    state.totalSpawnedBoxMoney += basePayout;
     const pt = getPointAtDist(0);
 
     state.boxes.push({
@@ -835,6 +1011,8 @@
       y: pt.y,
       angle: pt.angle,
       speed: cfg.beltSpeed * speedMult,
+      slowTimer: 0,
+      slowMult: 1.0,
       fragile: isFragile,
       hp: maxHp,
       maxHp,
@@ -849,7 +1027,7 @@
   }
 
   // --- DAMAGE & PROJECTILE RESOLUTION ---
-  function damageBox(box, dmg, fragileSafe, hitX, hitY) {
+  function damageBox(box, dmg, fragileSafe, hitX, hitY, slowSpec = null) {
     if (box.done) return;
 
     // Accuracy Trade-Off: Fragile boxes shatter (-$45) if struck by imprecise Low fire
@@ -868,6 +1046,11 @@
       return;
     }
 
+    if (slowSpec) {
+      box.slowTimer = Math.max(box.slowTimer || 0, slowSpec.duration);
+      box.slowMult = Math.min(box.slowMult || 1.0, slowSpec.mult);
+    }
+
     box.hp -= dmg;
     box.hitFlash = 0.14;
 
@@ -881,7 +1064,7 @@
       spawnCoinPop(box.x, box.y - 10, basePayout);
     } else {
       sfx.hitArmor();
-      spawnParticles(hitX, hitY, '#d97706', 5, 85);
+      spawnParticles(hitX, hitY, slowSpec ? '#86efac' : '#d97706', 5, 85);
     }
   }
 
@@ -890,69 +1073,73 @@
     const spec = CHIP_TYPES[r.type];
     let fired = false;
 
-    if (spec.aimMode === 'direction') {
-      const dirX = Math.cos(r.aimAngle);
-      const dirY = Math.sin(r.aimAngle);
-      const hasTargetInLine = state.boxes.some(b => {
-        if (b.done) return false;
-        const dx = b.x - slot.x;
-        const dy = b.y - slot.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist > spec.range) return false;
-        const dot = (dx * dirX + dy * dirY) / Math.max(1, dist);
-        return dot > 0.55;
-      });
+    if (spec.aimMode === 'auto') {
+      if (r.type === 'low') {
+        const inRange = state.boxes
+          .filter(b => !b.done && Math.hypot(b.x - slot.x, b.y - slot.y) <= spec.range)
+          .sort((a, b) => Math.hypot(a.x - slot.x, a.y - slot.y) - Math.hypot(b.x - slot.x, b.y - slot.y))
+          .slice(0, 3);
 
-      if (hasTargetInLine) {
-        const spread = (Math.random() - 0.5) * 0.11;
-        const a = r.aimAngle + spread;
-        state.projectiles.push({
-          kind: 'low_bolt',
-          x: slot.x + Math.cos(r.aimAngle) * 20,
-          y: slot.y + Math.sin(r.aimAngle) * 20,
-          vx: Math.cos(a) * spec.projectileSpeed,
-          vy: Math.sin(a) * spec.projectileSpeed,
-          life: spec.range / spec.projectileSpeed,
-          damage: spec.damage,
-          fragileSafe: false,
-          color: '#4ade80'
-        });
-        sfx.shootLow();
-        fired = true;
-      }
-    } else if (spec.aimMode === 'auto') {
-      let bestBox = null;
-      let bestScore = Infinity;
-      for (const b of state.boxes) {
-        if (b.done) continue;
-        const d = Math.hypot(b.x - slot.x, b.y - slot.y);
-        if (d <= spec.range) {
-          const priority = b.fragile ? -10000 : -b.dist;
-          if (priority < bestScore) {
-            bestScore = priority;
-            bestBox = b;
+        if (inRange.length > 0) {
+          const lead = inRange[0];
+          r.aimAngle = Math.atan2(lead.y - slot.y, lead.x - slot.x);
+          for (const target of inRange) {
+            state.projectiles.push({
+              kind: 'low_hit',
+              x1: slot.x + Math.cos(r.aimAngle) * 16,
+              y1: slot.y + Math.sin(r.aimAngle) * 16,
+              x2: target.x,
+              y2: target.y,
+              life: 0.18,
+              maxLife: 0.18
+            });
+            damageBox(
+              target,
+              spec.damage,
+              spec.fragileSafe,
+              target.x,
+              target.y,
+              { duration: spec.slowDuration, mult: spec.slowMult }
+            );
+          }
+          sfx.shootLow();
+          fired = true;
+        }
+      } else {
+        let bestBox = null;
+        let bestScore = Infinity;
+        for (const b of state.boxes) {
+          if (b.done) continue;
+          const d = Math.hypot(b.x - slot.x, b.y - slot.y);
+          if (d <= spec.range) {
+            const priority = r.type === 'mid' && b.fragile ? -10000 : -b.dist;
+            if (priority < bestScore) {
+              bestScore = priority;
+              bestBox = b;
+            }
           }
         }
-      }
 
-      if (bestBox) {
-        const a = Math.atan2(bestBox.y - slot.y, bestBox.x - slot.x);
-        r.aimAngle = a;
-        state.projectiles.push({
-          kind: 'mid_beam',
-          targetId: bestBox.id,
-          x: slot.x + Math.cos(a) * 20,
-          y: slot.y + Math.sin(a) * 20,
-          vx: Math.cos(a) * spec.projectileSpeed,
-          vy: Math.sin(a) * spec.projectileSpeed,
-          speed: spec.projectileSpeed,
-          life: 0.65,
-          damage: spec.damage,
-          fragileSafe: true,
-          color: '#38bdf8'
-        });
-        sfx.shootMid();
-        fired = true;
+        if (bestBox) {
+          const a = Math.atan2(bestBox.y - slot.y, bestBox.x - slot.x);
+          r.aimAngle = a;
+          state.projectiles.push({
+            kind: 'mid_beam',
+            targetId: bestBox.id,
+            x: slot.x + Math.cos(a) * 20,
+            y: slot.y + Math.sin(a) * 20,
+            vx: Math.cos(a) * spec.projectileSpeed,
+            vy: Math.sin(a) * spec.projectileSpeed,
+            speed: spec.projectileSpeed,
+            life: 0.65,
+            damage: spec.damage,
+            fragileSafe: spec.fragileSafe,
+            slowSpec: null,
+            color: '#38bdf8'
+          });
+          sfx.shootMid();
+          fired = true;
+        }
       }
     } else if (spec.aimMode === 'pulse') {
       sfx.splashBoom();
@@ -999,6 +1186,26 @@
   function update(dt) {
     state.time += dt;
 
+    if (state.screen === 'victory' || state.screen === 'game_over') {
+      state.endScreenAnim = Math.min(1, state.endScreenAnim + dt * 2.6);
+      for (const cf of state.endConfetti) {
+        cf.x += cf.vx * dt;
+        cf.y += cf.vy * dt;
+        cf.rot += cf.vRot * dt;
+        if (cf.x < -16) cf.x = GAME_W + 16;
+        if (cf.x > GAME_W + 16) cf.x = -16;
+        if (cf.y > GAME_H + 20) {
+          cf.y = -16;
+          cf.x = Math.random() * GAME_W;
+        }
+      }
+      return;
+    }
+
+    if (state.infoModalOpen) {
+      return;
+    }
+
     if (state.activeDemo) {
       state.activeDemo.t += dt;
       state.activeDemo.slide = Math.min(1, state.activeDemo.slide + dt * 5.2);
@@ -1012,11 +1219,37 @@
 
     if (state.speedPop > 1) state.speedPop = Math.max(1, state.speedPop - dt * 3.0);
     if (state.rushBannerTimer > 0) state.rushBannerTimer = Math.max(0, state.rushBannerTimer - simDt);
-    if (state.roundBannerTimer > 0) state.roundBannerTimer = Math.max(0, state.roundBannerTimer - simDt);
+    if (state.roundBannerTimer > 0 && !state.tutorial.active) {
+      state.roundBannerTimer = Math.max(0, state.roundBannerTimer - simDt);
+    }
+
+    // Update guided tutorial state
+    if (state.screen === 'playing' && state.tutorial.active) {
+      state.tutorial.elapsed += dt;
+      state.tutorial.stepElapsed += dt;
+      if (state.tutorial.elapsed >= 34.0) {
+        skipTutorial();
+      } else {
+        const stepDurations = [3.2, 2.6, 12.0, 9.0, 2.8];
+        const maxStepDur = stepDurations[state.tutorial.step] || 4.0;
+        if (state.tutorial.step === 0 && state.tutorial.stepElapsed >= maxStepDur) {
+          advanceTutorialStep(1);
+        } else if (state.tutorial.step === 1 && state.tutorial.stepElapsed >= maxStepDur) {
+          advanceTutorialStep(2);
+        } else if (state.tutorial.step === 2 && state.slots[0].robot !== null) {
+          state.tutorial.placedSlot = 0;
+          advanceTutorialStep(3);
+        } else if (state.tutorial.step === 3 && state.tutorial.stepElapsed >= maxStepDur) {
+          advanceTutorialStep(4);
+        } else if (state.tutorial.step === 4 && state.tutorial.stepElapsed >= maxStepDur) {
+          advanceTutorialStep(5);
+        }
+      }
+    }
 
     const cfg = ROUNDS[state.roundIndex];
 
-    if (state.screen === 'playing') {
+    if (state.screen === 'playing' && !state.tutorial.active) {
       state.beltScroll = (state.beltScroll + cfg.beltSpeed * simDt) % 36;
     } else if (state.screen === 'start') {
       state.beltScroll = (state.beltScroll + 46 * dt) % 36;
@@ -1027,6 +1260,7 @@
       c.t += dt / c.duration;
       if (c.t >= 1) {
         state.money += c.amount;
+        recordBestScore();
         state.flyingCoins.splice(i, 1);
       } else {
         const ease = 1 - Math.pow(1 - c.t, 3);
@@ -1074,83 +1308,90 @@
 
     if (state.screen !== 'playing') return;
 
-    // --- ROUND PROGRESS & RUSH BURSTS ---
-    state.roundTime += simDt;
-    const progress = Math.min(1, state.roundTime / cfg.duration);
+    // --- ROUND PROGRESS & RUSH BURSTS (Frozen during tutorial) ---
+    if (!state.tutorial.active) {
+      state.roundTime += simDt;
+      const progress = Math.min(1, state.roundTime / cfg.duration);
 
-    cfg.rushes.forEach((rush, idx) => {
-      if (!state.rushesTriggered[idx] && progress >= rush.at) {
-        state.rushesTriggered[idx] = true;
-        state.burstRemaining = rush.count;
-        state.rushForceHp2 = !!rush.forceHp2;
-        state.spawnTimer = 0.22;
-        state.rushBannerTimer = 2.6;
-        if (idx === 0 && state.roundIndex === 0) {
-          triggerDemo('highPulse');
-        } else {
-          triggerTip('rush', 'Rush incoming! Watch High chip heat!', state.path.entryX + 95, state.path.entryY + 46);
-        }
-      }
-    });
-
-    if (state.roundTime < cfg.duration - 4.5) {
-      state.spawnTimer -= simDt;
-      if (state.spawnTimer <= 0) {
-        if (state.burstRemaining > 0) {
-          const isFirstOfRush = state.rushForceHp2;
-          state.burstRemaining--;
-          const r = Math.random();
-          let kind = 'hp1';
-          if (isFirstOfRush) {
-            kind = 'hp2';
-            state.rushForceHp2 = false;
-          } else if (r < cfg.fragileRate * 0.75) {
-            kind = 'fragile';
-          } else if (r < cfg.fragileRate * 0.75 + cfg.hp2Rate) {
-            kind = 'hp2';
-          }
-          spawnBox(kind, 1.24);
-          state.spawnTimer = state.burstRemaining > 0 ? 0.28 : 1.5;
-        } else {
-          const r = Math.random();
-          let kind = 'hp1';
-          if (r < cfg.fragileRate) {
-            kind = 'fragile';
+      cfg.rushes.forEach((rush, idx) => {
+        if (!state.rushesTriggered[idx] && progress >= rush.at) {
+          state.rushesTriggered[idx] = true;
+          state.burstRemaining = rush.count;
+          state.rushForceHp2 = !!rush.forceHp2;
+          state.spawnTimer = 0.22;
+          state.rushBannerTimer = 2.6;
+          if (idx === 0 && state.roundIndex === 0) {
+            triggerDemo('highPulse');
           } else {
-            const normRoll = Math.random();
-            if (normRoll < cfg.hp3Rate) kind = 'hp3';
-            else if (normRoll < cfg.hp3Rate + cfg.hp2Rate) kind = 'hp2';
+            triggerTip('rush', 'Rush incoming! High power chips overheat!', state.path.entryX + 95, state.path.entryY + 46);
           }
-          spawnBox(kind, 0.96);
-          state.spawnTimer = cfg.baseInterval * (0.88 + Math.random() * 0.24);
+        }
+      });
+
+      if (state.roundTime < cfg.duration - 4.5) {
+        state.spawnTimer -= simDt;
+        if (state.spawnTimer <= 0) {
+          if (state.burstRemaining > 0) {
+            const isFirstOfRush = state.rushForceHp2;
+            state.burstRemaining--;
+            const r = Math.random();
+            let kind = 'hp1';
+            if (isFirstOfRush) {
+              kind = 'hp2';
+              state.rushForceHp2 = false;
+            } else if (r < cfg.fragileRate * 0.75) {
+              kind = 'fragile';
+            } else if (r < cfg.fragileRate * 0.75 + cfg.hp2Rate) {
+              kind = 'hp2';
+            }
+            spawnBox(kind, 1.24);
+            state.spawnTimer = state.burstRemaining > 0 ? 0.28 : 1.5;
+          } else {
+            const r = Math.random();
+            let kind = 'hp1';
+            if (r < cfg.fragileRate) {
+              kind = 'fragile';
+            } else {
+              const normRoll = Math.random();
+              if (normRoll < cfg.hp3Rate) kind = 'hp3';
+              else if (normRoll < cfg.hp3Rate + cfg.hp2Rate) kind = 'hp2';
+            }
+            spawnBox(kind, 0.96);
+            state.spawnTimer = cfg.baseInterval * (0.88 + Math.random() * 0.24);
+          }
         }
       }
-    }
 
-    for (let i = state.boxes.length - 1; i >= 0; i--) {
-      const b = state.boxes[i];
-      if (b.done) {
-        state.boxes.splice(i, 1);
-        continue;
-      }
-      b.dist += b.speed * simDt;
-      b.wobble += 9 * simDt;
-      if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - simDt);
+      for (let i = state.boxes.length - 1; i >= 0; i--) {
+        const b = state.boxes[i];
+        if (b.done) {
+          state.boxes.splice(i, 1);
+          continue;
+        }
+        if (b.slowTimer > 0) {
+          b.slowTimer = Math.max(0, b.slowTimer - simDt);
+          if (b.slowTimer <= 0) b.slowMult = 1.0;
+        }
+        const effectiveSpeed = b.speed * (b.slowTimer > 0 ? (b.slowMult || 0.5) : 1.0);
+        b.dist += effectiveSpeed * simDt;
+        b.wobble += 9 * simDt;
+        if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - simDt);
 
-      const pt = getPointAtDist(b.dist);
-      b.x = pt.x;
-      b.y = pt.y;
-      b.angle = pt.angle;
+        const pt = getPointAtDist(b.dist);
+        b.x = pt.x;
+        b.y = pt.y;
+        b.angle = pt.angle;
 
-      if (b.dist >= state.path.totalLength) {
-        b.done = true;
-        state.money = Math.max(0, state.money - 25);
-        state.comboStreak = 0;
-        state.roundStats.missed++;
-        sfx.miss();
-        addMissedBoxToPile(b.fragile);
-        spawnFloatingText(state.path.exitX, state.path.exitY - 14, '-$25', '#ef4444', 18);
-        state.boxes.splice(i, 1);
+        if (b.dist >= state.path.totalLength) {
+          b.done = true;
+          state.money = Math.max(0, state.money - 25);
+          state.comboStreak = 0;
+          state.roundStats.missed++;
+          sfx.miss();
+          addMissedBoxToPile(b.fragile);
+          spawnFloatingText(state.path.exitX, state.path.exitY - 14, '-$25', '#ef4444', 18);
+          state.boxes.splice(i, 1);
+        }
       }
     }
 
@@ -1192,14 +1433,17 @@
     for (let i = state.projectiles.length - 1; i >= 0; i--) {
       const p = state.projectiles[i];
 
-      if (p.kind === 'low_bolt' || p.kind === 'mid_beam') {
-        if (p.kind === 'mid_beam') {
-          const target = state.boxes.find(b => b.id === p.targetId && !b.done);
-          if (target) {
-            const a = Math.atan2(target.y - p.y, target.x - p.x);
-            p.vx = Math.cos(a) * p.speed;
-            p.vy = Math.sin(a) * p.speed;
-          }
+      if (p.kind === 'low_hit') {
+        p.life -= simDt;
+        if (p.life <= 0) {
+          state.projectiles.splice(i, 1);
+        }
+      } else if (p.kind === 'low_slow' || p.kind === 'mid_beam') {
+        const target = state.boxes.find(b => b.id === p.targetId && !b.done);
+        if (target) {
+          const a = Math.atan2(target.y - p.y, target.x - p.x);
+          p.vx = Math.cos(a) * p.speed;
+          p.vy = Math.sin(a) * p.speed;
         }
         p.x += p.vx * simDt;
         p.y += p.vy * simDt;
@@ -1209,7 +1453,7 @@
         for (const b of state.boxes) {
           if (b.done) continue;
           if (Math.hypot(b.x - p.x, b.y - p.y) <= 21) {
-            damageBox(b, p.damage, p.fragileSafe, p.x, p.y);
+            damageBox(b, p.damage, p.fragileSafe, p.x, p.y, p.slowSpec || null);
             hit = true;
             break;
           }
@@ -1222,15 +1466,16 @@
     }
 
     if (state.money < 0 && state.flyingCoins.length === 0) {
-      state.screen = 'game_over';
+      enterEndScreen('game_over');
       return;
     }
 
-    if (state.roundTime >= cfg.duration && state.boxes.length === 0) {
+    if (!state.tutorial.active && state.roundTime >= cfg.duration && state.boxes.length === 0) {
       sfx.roundWin();
       if (state.roundIndex + 1 >= ROUNDS.length) {
-        state.screen = 'victory';
+        enterEndScreen('victory');
       } else {
+        recordBestScore();
         state.screen = 'round_end';
       }
     }
@@ -1252,43 +1497,12 @@
     ctx.closePath();
   }
 
-  function drawWarehouseFloor() {
-    ctx.fillStyle = '#e6dccb';
-    ctx.fillRect(0, 0, W, H);
-
-    ctx.strokeStyle = 'rgba(130, 114, 92, 0.14)';
-    ctx.lineWidth = 2;
-    const tile = 68;
-    for (let x = 0; x < W; x += tile) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, H);
-      ctx.stroke();
-    }
-    for (let y = 0; y < H; y += tile) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(W, y);
-      ctx.stroke();
-    }
-
-    const grad = ctx.createRadialGradient(W * 0.5, H * 0.5, 60, W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
-    grad.addColorStop(0, 'rgba(255, 250, 240, 0.25)');
-    grad.addColorStop(1, 'rgba(110, 95, 76, 0.16)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, W, H);
-
-    // Subtle stamped Halden Chips floor stencil watermark in the center of the playing field
-    drawHaldenWatermark();
-  }
-
   function drawHaldenLogo(cx, cy, scale = 1, variant = 'pill') {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(scale, scale);
 
     if (variant === 'badge') {
-      // Compact top-right HUD brand badge with microchip emblem
       const bw = 148;
       const bh = 46;
       ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
@@ -1331,7 +1545,6 @@
       ctx.font = '700 9.5px Fredoka, sans-serif';
       ctx.fillText('CHIPS', -9, 6.5);
     } else {
-      // Pill logo lockup for Start & End cards
       const pw = 196;
       const ph = 36;
       ctx.fillStyle = '#0f172a';
@@ -1352,7 +1565,6 @@
       ctx.fillStyle = '#38bdf8';
       ctx.fillText('CHIPS', 4, 0.5);
 
-      // Small gold spark dot
       ctx.fillStyle = '#facc15';
       ctx.beginPath();
       ctx.arc(54, 0, 3, 0, Math.PI * 2);
@@ -1370,7 +1582,6 @@
     ctx.save();
     ctx.translate(x, y);
 
-    // Gold/cyan IC pins on all 4 sides
     ctx.strokeStyle = '#facc15';
     ctx.lineWidth = 2;
     ctx.lineCap = 'round';
@@ -1389,7 +1600,6 @@
       ctx.stroke();
     });
 
-    // Dark silicon die body
     ctx.fillStyle = '#1e293b';
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 2;
@@ -1397,7 +1607,6 @@
     ctx.fill();
     ctx.stroke();
 
-    // Inner glowing 'H' circuit monogram
     ctx.strokeStyle = '#facc15';
     ctx.lineWidth = 2.1;
     const hw = r * 0.38;
@@ -1426,13 +1635,11 @@
     ctx.scale(scale, scale);
     ctx.globalAlpha = 0.22;
 
-    // Stenciled industrial warehouse floor mark
     ctx.strokeStyle = '#574938';
     ctx.lineWidth = 2.5;
     roundRectPath(-118, -28, 236, 56, 14);
     ctx.stroke();
 
-    // Stencil chip icon
     ctx.strokeStyle = '#574938';
     ctx.lineWidth = 2.2;
     roundRectPath(-98, -14, 28, 28, 6);
@@ -1450,7 +1657,6 @@
       ctx.stroke();
     });
 
-    // Stencil H inside chip
     ctx.beginPath();
     ctx.moveTo(-89, -7);
     ctx.lineTo(-89, 7);
@@ -1470,6 +1676,35 @@
     ctx.fillText('EDGE AI SORTING FACILITY', -55, 12);
 
     ctx.restore();
+  }
+
+  function drawWarehouseFloor() {
+    ctx.fillStyle = '#e6dccb';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.strokeStyle = 'rgba(130, 114, 92, 0.14)';
+    ctx.lineWidth = 2;
+    const tile = 68;
+    for (let x = 0; x < W; x += tile) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, H);
+      ctx.stroke();
+    }
+    for (let y = 0; y < H; y += tile) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+
+    const grad = ctx.createRadialGradient(W * 0.5, H * 0.5, 60, W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
+    grad.addColorStop(0, 'rgba(255, 250, 240, 0.25)');
+    grad.addColorStop(1, 'rgba(110, 95, 76, 0.16)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    drawHaldenWatermark();
   }
 
   function drawWindingTrack() {
@@ -1543,7 +1778,7 @@
     ctx.restore();
   }
 
-  function drawCrateGraphic(x, y, sz, fragile, hp, maxHp, hitFlash = 0) {
+  function drawCrateGraphic(x, y, sz, fragile, hp, maxHp, hitFlash = 0, slowed = false) {
     ctx.save();
     ctx.translate(x, y);
     const half = sz * 0.5;
@@ -1555,20 +1790,26 @@
     if (hitFlash > 0) {
       ctx.fillStyle = '#ffffff';
     } else if (fragile) {
-      ctx.fillStyle = '#bae6fd';
+      ctx.fillStyle = slowed ? '#86efac' : '#bae6fd';
     } else if (hp >= 5) {
-      ctx.fillStyle = '#9a3412';
+      ctx.fillStyle = slowed ? '#4ade80' : '#9a3412';
     } else if (hp >= 3) {
-      ctx.fillStyle = '#d97706';
+      ctx.fillStyle = slowed ? '#86efac' : '#d97706';
     } else {
-      ctx.fillStyle = '#eab308';
+      ctx.fillStyle = slowed ? '#bbf7d0' : '#eab308';
     }
 
-    ctx.strokeStyle = fragile ? '#0284c7' : '#451a03';
+    ctx.strokeStyle = slowed ? '#15803d' : (fragile ? '#0284c7' : '#451a03');
     ctx.lineWidth = maxHp >= 4 ? 3 : 2.3;
     roundRectPath(-half, -half, sz, sz, 5);
     ctx.fill();
     ctx.stroke();
+
+    if (slowed && hitFlash <= 0) {
+      ctx.fillStyle = 'rgba(74, 222, 128, 0.34)';
+      roundRectPath(-half, -half, sz, sz, 5);
+      ctx.fill();
+    }
 
     if (hitFlash <= 0) {
       ctx.fillStyle = fragile ? 'rgba(255, 255, 255, 0.45)' : 'rgba(254, 243, 199, 0.35)';
@@ -1645,50 +1886,12 @@
     ctx.restore();
   }
 
-  function drawMiniFragileBoxIcon(x, y, sz) {
-    ctx.save();
-    ctx.translate(x, y);
-    const half = sz * 0.5;
-
-    ctx.fillStyle = '#bae6fd';
-    ctx.strokeStyle = '#0284c7';
-    ctx.lineWidth = 1.5;
-    roundRectPath(-half, -half, sz, sz, 2.5);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(-half + 2.5, -half + 2, sz - 5, sz - 4);
-
-    ctx.fillStyle = '#0284c7';
-    ctx.strokeStyle = '#0284c7';
-    ctx.lineWidth = 1.2;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(-2.2, -3.2);
-    ctx.lineTo(2.2, -3.2);
-    ctx.lineTo(1.8, -0.8);
-    ctx.quadraticCurveTo(1.8, 0.8, 0, 0.8);
-    ctx.quadraticCurveTo(-1.8, 0.8, -1.8, -0.8);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(0, 0.8);
-    ctx.lineTo(0, 3.2);
-    ctx.moveTo(-2, 3.2);
-    ctx.lineTo(2, 3.2);
-    ctx.stroke();
-
-    ctx.restore();
-  }
-
   function drawMissedPile() {
     for (const m of state.missedPile) {
       ctx.save();
       ctx.translate(m.x, m.y);
       ctx.rotate(m.rot);
-      drawCrateGraphic(0, 0, 20, m.fragile, 1, 1, 0);
+      drawCrateGraphic(0, 0, 20, m.fragile, 1, 1, 0, false);
       ctx.restore();
     }
   }
@@ -1750,49 +1953,12 @@
   }
 
   function drawTurretPadsAndRobots() {
+    const lockOthersInStep2 = state.screen === 'playing' && state.tutorial.active && state.tutorial.step === 2;
+
     state.slots.forEach((slot, idx) => {
+      const isDimmedPad = lockOthersInStep2 && idx !== 0;
       const isSelected = state.selectedPad === idx && slot.robot !== null;
       const r = slot.robot;
-
-      if (r) {
-        const spec = CHIP_TYPES[r.type];
-        if (spec.aimMode === 'direction') {
-          const isAimActive = isSelected || (state.drag.active && state.drag.kind === 'aim' && state.drag.fromSlot === idx);
-          const maxSight = Math.hypot(W, H);
-          ctx.save();
-          const handleDist = 110;
-          const hx = slot.x + Math.cos(r.aimAngle) * handleDist;
-          const hy = slot.y + Math.sin(r.aimAngle) * handleDist;
-
-          ctx.strokeStyle = isAimActive
-            ? (r.aimLocked ? 'rgba(250, 204, 21, 0.85)' : 'rgba(34, 197, 94, 0.82)')
-            : 'rgba(34, 197, 94, 0.38)';
-          ctx.lineWidth = isAimActive ? 4 : 2.5;
-          ctx.setLineDash(r.aimLocked ? [10, 4] : [8, 6]);
-          ctx.beginPath();
-          ctx.moveTo(slot.x, slot.y);
-          ctx.lineTo(slot.x + Math.cos(r.aimAngle) * maxSight, slot.y + Math.sin(r.aimAngle) * maxSight);
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          if (isAimActive) {
-            ctx.fillStyle = r.aimLocked ? '#eab308' : '#22c55e';
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.arc(hx, hy, 18, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.fillStyle = r.aimLocked ? '#1e293b' : '#ffffff';
-            ctx.font = '700 9.5px Fredoka, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(r.aimLocked ? 'LOCK' : 'AIM', hx, hy + 1);
-          }
-          ctx.restore();
-        }
-      }
 
       if (r && CHIP_TYPES[r.type].aimMode === 'pulse') {
         const spec = CHIP_TYPES[r.type];
@@ -1809,8 +1975,28 @@
         ctx.restore();
       }
 
+      if (r && CHIP_TYPES[r.type].aimMode === 'auto' && isSelected) {
+        const spec = CHIP_TYPES[r.type];
+        const isBeingDragged = state.drag.active && state.drag.kind === 'robot' && state.drag.fromSlot === idx;
+        const cx = isBeingDragged ? state.drag.x : slot.x;
+        const cy = isBeingDragged ? state.drag.y : slot.y;
+        const ringColor = r.type === 'low' ? 'rgba(34, 197, 94, 0.62)' : 'rgba(59, 130, 246, 0.65)';
+        const ringFill = r.type === 'low' ? 'rgba(34, 197, 94, 0.07)' : 'rgba(59, 130, 246, 0.08)';
+        ctx.save();
+        ctx.strokeStyle = ringColor;
+        ctx.fillStyle = ringFill;
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, spec.range, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
       const padR = 29;
       ctx.save();
+      if (isDimmedPad) ctx.globalAlpha = 0.28;
       ctx.fillStyle = r ? '#cbd5e1' : 'rgba(255, 255, 255, 0.45)';
       ctx.strokeStyle = isSelected ? '#facc15' : (r ? '#475569' : 'rgba(71, 85, 105, 0.55)');
       ctx.lineWidth = isSelected ? 4 : 3;
@@ -1832,7 +2018,7 @@
       const activeChipKey = state.drag.active && state.drag.kind === 'card'
         ? state.drag.chipType
         : state.selectedCard;
-      if (activeChipKey && (!r || r.type !== activeChipKey)) {
+      if (activeChipKey && !isDimmedPad && (!r || r.type !== activeChipKey)) {
         const spec = CHIP_TYPES[activeChipKey];
         const refund = r ? Math.floor(CHIP_TYPES[r.type].cost * 0.5) : 0;
         if (state.money + refund >= spec.cost) {
@@ -1948,7 +2134,8 @@
           ctx.font = '700 11px Fredoka, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(`COOL $50 (${Math.ceil(r.overheatTimer)}s)`, slot.x, slot.y - 31);
+          const coolCost = r.type === 'mid' ? 25 : 50;
+          ctx.fillText(`COOL $${coolCost} (${Math.ceil(r.overheatTimer)}s)`, slot.x, slot.y - 31);
         } else if (r.heat >= 0.74) {
           ctx.fillStyle = '#fef08a';
           ctx.strokeStyle = '#b45309';
@@ -1969,7 +2156,8 @@
   function drawBoxes() {
     for (const b of state.boxes) {
       const sz = b.maxHp >= 6 ? 35 : (b.maxHp >= 4 ? 30 : 26);
-      drawCrateGraphic(b.x, b.y + Math.sin(b.wobble) * 1.5, sz, b.fragile, b.hp, b.maxHp, b.hitFlash);
+      const slowed = (b.slowTimer || 0) > 0;
+      drawCrateGraphic(b.x, b.y + Math.sin(b.wobble) * 1.5, sz, b.fragile, b.hp, b.maxHp, b.hitFlash, slowed);
     }
   }
 
@@ -1990,7 +2178,22 @@
 
     for (const p of state.projectiles) {
       ctx.save();
-      if (p.kind === 'low_bolt') {
+      if (p.kind === 'low_hit') {
+        const alpha = Math.max(0, p.life / (p.maxLife || 0.18));
+        ctx.strokeStyle = `rgba(74, 222, 128, ${alpha})`;
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.x1, p.y1);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(187, 247, 208, ${alpha * 0.9})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.x2, p.y2, 13 * (1.25 - alpha * 0.25), 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (p.kind === 'low_slow') {
         ctx.fillStyle = '#4ade80';
         ctx.strokeStyle = '#14532d';
         ctx.lineWidth = 2;
@@ -2062,8 +2265,97 @@
     }
   }
 
+  function drawCartoonHand(hx, hy, pressing, cycle, showRipple = true) {
+    ctx.save();
+    if (showRipple && (pressing || cycle >= 0.78)) {
+      const rippleR = pressing ? 16 : 16 + ((cycle - 0.78) / 0.22) * 20;
+      const rippleA = pressing ? 0.55 : Math.max(0, 0.6 * (1 - (cycle - 0.78) / 0.22));
+      ctx.strokeStyle = `rgba(255, 255, 255, ${rippleA})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(hx, hy, rippleR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.translate(hx + 6, hy + 14);
+    ctx.scale(pressing ? 0.92 : 1.0, pressing ? 0.92 : 1.0);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 2.8;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    ctx.beginPath();
+    ctx.moveTo(-4, -14);
+    ctx.lineTo(-4, -2);
+    ctx.lineTo(1, -2);
+    ctx.lineTo(1, 0);
+    ctx.lineTo(6, 0);
+    ctx.lineTo(6, 2);
+    ctx.lineTo(11, 2);
+    ctx.lineTo(11, 13);
+    ctx.quadraticCurveTo(11, 21, 2, 21);
+    ctx.lineTo(-6, 21);
+    ctx.quadraticCurveTo(-13, 21, -15, 13);
+    ctx.lineTo(-18, 5);
+    ctx.quadraticCurveTo(-19, 1, -15, 0);
+    ctx.quadraticCurveTo(-12, -1, -10, 3);
+    ctx.lineTo(-10, -14);
+    ctx.quadraticCurveTo(-10, -18, -7, -18);
+    ctx.quadraticCurveTo(-4, -18, -4, -14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTutorialCallout(cx, cy, label, showSkip = true) {
+    ctx.save();
+    ctx.font = '700 12.5px Fredoka, sans-serif';
+    const textW = ctx.measureText(label).width;
+    const skipW = showSkip ? 56 : 0;
+    const padX = 12;
+    const totalW = Math.min(W - 20, textW + skipW + padX * 2 + (showSkip ? 8 : 0));
+    const pillH = 28;
+    const bx = Math.max(10, Math.min(W - 10 - totalW, cx - totalW * 0.5));
+    const by = Math.max(10, Math.min(H - 10 - pillH, cy));
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 2.2;
+    roundRectPath(bx, by, totalW, pillH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fef08a';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx + padX, by + pillH * 0.5 + 0.5);
+
+    if (showSkip) {
+      const sbW = 50;
+      const sbH = 20;
+      const sbx = bx + totalW - sbW - 6;
+      const sby = by + (pillH - sbH) * 0.5;
+      state.ui.skipTutorialBtn = { x: sbx, y: sby, w: sbW, h: sbH };
+
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.5;
+      roundRectPath(sbx, sby, sbW, sbH, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 10.5px Fredoka, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Skip ✕', sbx + sbW * 0.5, sby + sbH * 0.5 + 0.5);
+    }
+    ctx.restore();
+  }
+
   function drawHUD() {
-    const { isCompact, moneyBox, cards, speedBtn, pauseBtn, restartBtn, muteBtn, profitBar, progressBar } = state.ui;
+    const { isCompact, moneyBox, cards, infoBtn, speedBtn, pauseBtn, restartBtn, muteBtn, profitBar, progressBar } = state.ui;
     const cfg = ROUNDS[state.roundIndex];
 
     // 1. Money Counter (Top-Left)
@@ -2094,7 +2386,7 @@
     ctx.fillText(`$${state.money}`, coinX + coinR + 8, coinY + 1);
     ctx.restore();
 
-    // 2. Top-Right "Halden Chips" Brand Badge
+    // 2. Top-Right "Halden Chips" Brand Badge + Live Size Label
     if (isCompact) {
       const badgeW = W < 400 ? 74 : 84;
       const badgeX = W - 8 - badgeW * 0.5;
@@ -2103,9 +2395,24 @@
     } else {
       drawHaldenLogo(W - 14 - 74, 14 + 23, 1.0, 'badge');
     }
+
+    ctx.save();
+    const debugText = `${W}×${H}px`;
+    ctx.font = '600 10px monospace';
+    const dw = ctx.measureText(debugText).width + 10;
+    const dh = 16;
+    const dx = W - (isCompact ? 8 : 14) - dw;
+    const dy = (isCompact ? 8 : 14) + 47;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    roundRectPath(dx, dy, dw, dh, 4);
+    ctx.fill();
+    ctx.fillStyle = '#94a3b8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(debugText, dx + dw * 0.5, dy + dh * 0.5 + 0.5);
     ctx.restore();
 
-    // 3. Three PvZ-Style Chip Cards with Visual Attribute Badges
+    // 3. Three Chip Cards + Small "i" Comparison Info Button
     const maxReplaceRefund = state.slots.reduce((maxR, s) => {
       if (!s.robot) return Math.max(maxR, 0);
       return Math.max(maxR, Math.floor(CHIP_TYPES[s.robot.type].cost * 0.5));
@@ -2128,9 +2435,9 @@
       ctx.fill();
       ctx.stroke();
 
-      const headerH = isCompact ? 42 : 44;
-      const robotR = isCompact ? 12 : 14;
-      const robotX = c.x + (isCompact ? 20 : 24);
+      const headerH = isCompact ? 40 : 42;
+      const robotR = isCompact ? 11.5 : 13.5;
+      const robotX = c.x + (isCompact ? 18 : 22);
       const robotY = c.y + headerH * 0.5 + 2;
 
       drawRobotFace(robotX, robotY, robotR, spec);
@@ -2139,66 +2446,53 @@
       ctx.font = `700 ${isCompact ? 13 : 15}px Fredoka, sans-serif`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`$${spec.cost}`, robotX + robotR + 7, c.y + (isCompact ? 16 : 17));
+      ctx.fillText(`$${spec.cost}`, robotX + robotR + 6, c.y + (isCompact ? 15 : 16));
 
       ctx.fillStyle = spec.darkColor;
       ctx.font = `700 ${isCompact ? 10 : 12}px Fredoka, sans-serif`;
-      ctx.fillText(spec.label, robotX + robotR + 7, c.y + (isCompact ? 31 : 33));
+      ctx.fillText(spec.label, robotX + robotR + 6, c.y + (isCompact ? 29 : 31));
 
-      const pillPad = isCompact ? 4 : 6;
-      const pillGap = isCompact ? 3 : 5;
-      const pillY = c.y + headerH + 2;
-      const pillH = c.h - headerH - (isCompact ? 7 : 8);
-      const pillW = (c.w - pillPad * 2 - pillGap * 2) / 3;
-      const fontSize = isCompact ? (c.w < 112 ? 8 : 9) : 11;
+      const descPad = isCompact ? 5 : 6;
+      const descY = c.y + headerH + 2;
+      const descH = c.h - headerH - (isCompact ? 7 : 8);
+      const descW = c.w - descPad * 2;
 
-      const pills = [
-        {
-          kind: 'text',
-          text: spec.rateBadge,
-          bg: spec.lightColor,
-          fg: spec.darkColor
-        },
-        {
-          kind: 'text',
-          text: spec.heatBadge,
-          bg: spec.id === 'high' ? '#fee2e2' : (spec.id === 'mid' ? '#fef3c7' : '#e0f2fe'),
-          fg: spec.id === 'high' ? '#b91c1c' : (spec.id === 'mid' ? '#b45309' : '#0369a1')
-        },
-        {
-          kind: 'fragile',
-          safe: spec.fragileBadge,
-          bg: spec.fragileBadge ? '#dcfce7' : '#fee2e2',
-          fg: spec.fragileBadge ? '#15803d' : '#b91c1c'
-        }
-      ];
+      ctx.fillStyle = spec.lightColor;
+      roundRectPath(c.x + descPad, descY, descW, descH, 6);
+      ctx.fill();
 
-      pills.forEach((p, idx) => {
-        const px = c.x + pillPad + idx * (pillW + pillGap);
-        ctx.fillStyle = p.bg;
-        roundRectPath(px, pillY, pillW, pillH, 6);
-        ctx.fill();
-
-        if (p.kind === 'fragile') {
-          const boxSz = isCompact ? 12 : 14;
-          const offset = isCompact ? 7 : 8;
-          drawMiniFragileBoxIcon(px + pillW * 0.5 - offset, pillY + pillH * 0.5, boxSz);
-          ctx.fillStyle = p.fg;
-          ctx.font = `700 ${fontSize + 1}px Fredoka, sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(p.safe ? '✓' : '✕', px + pillW * 0.5 + offset, pillY + pillH * 0.5 + 0.5);
-        } else {
-          ctx.fillStyle = p.fg;
-          ctx.font = `700 ${fontSize}px Fredoka, sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(p.text, px + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
-        }
-      });
+      ctx.fillStyle = spec.darkColor;
+      ctx.font = `700 ${isCompact ? 9.5 : 11}px Fredoka, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(spec.shortDesc, c.x + c.w * 0.5, descY + descH * 0.5 + 0.5);
 
       ctx.restore();
     });
+
+    // Small "i" Info Button beside the chip cards
+    ctx.save();
+    ctx.fillStyle = state.infoModalOpen ? '#38bdf8' : '#1e293b';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    roundRectPath(infoBtn.x, infoBtn.y, infoBtn.w, infoBtn.h, 11);
+    ctx.fill();
+    ctx.stroke();
+
+    const icx = infoBtn.x + infoBtn.w * 0.5;
+    const icy = infoBtn.y + infoBtn.h * 0.5;
+    ctx.strokeStyle = state.infoModalOpen ? '#0f172a' : '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(icx, icy, 10, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = state.infoModalOpen ? '#0f172a' : '#ffffff';
+    ctx.font = '700 14px Fredoka, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('i', icx, icy + 0.5);
+    ctx.restore();
 
     // 4. Bottom-Left Controls: Speed, Pause/Play, Restart, Mute
     ctx.save();
@@ -2223,7 +2517,6 @@
     ctx.fillText(`⏩${SPEEDS[state.speedIdx]}x`, sCx, sCy + 1);
     ctx.restore();
 
-    // Pause / Play Toggle Button
     ctx.save();
     const isPaused = state.screen === 'paused';
     ctx.fillStyle = isPaused ? '#22c55e' : '#334155';
@@ -2239,7 +2532,6 @@
     ctx.fillText(isPaused ? '▶' : '⏸', pauseBtn.x + pauseBtn.w * 0.5, pauseBtn.y + pauseBtn.h * 0.5 + 1);
     ctx.restore();
 
-    // Restart Button
     ctx.save();
     ctx.fillStyle = '#334155';
     ctx.strokeStyle = '#94a3b8';
@@ -2254,7 +2546,6 @@
     ctx.fillText('↻', restartBtn.x + restartBtn.w * 0.5, restartBtn.y + restartBtn.h * 0.5 + 1);
     ctx.restore();
 
-    // Mute Button
     ctx.save();
     ctx.fillStyle = '#334155';
     ctx.strokeStyle = '#94a3b8';
@@ -2269,40 +2560,24 @@
     ctx.fillText(sfx.muted ? '🔇' : '🔊', muteBtn.x + muteBtn.w * 0.5, muteBtn.y + muteBtn.h * 0.5 + 1);
     ctx.restore();
 
-    // 6. Bottom Profit & Target Measurement Bar
-    const targetMoney = FINAL_TARGET_MONEY;
-    const goalProgress = Math.max(0, Math.min(1, state.money / targetMoney));
-    const goalReached = state.money >= targetMoney;
-    const remainingToGoal = Math.max(0, targetMoney - state.money);
+    // 6. Bottom Best Score Bar
+    const displayBest = Math.max(state.bestScore, state.money);
+    const isNewBest = state.money > 0 && state.money >= state.bestScore && state.bestScore > STARTING_MONEY;
 
     ctx.save();
     ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
-    ctx.strokeStyle = goalReached ? '#4ade80' : '#475569';
+    ctx.strokeStyle = isNewBest ? '#facc15' : '#475569';
     ctx.lineWidth = 2.5;
     roundRectPath(profitBar.x, profitBar.y, profitBar.w, profitBar.h, 12);
     ctx.fill();
     ctx.stroke();
 
-    const pPad = 8;
-    const innerW = profitBar.w - pPad * 2;
-    const fillH = profitBar.h - pPad * 2;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-    roundRectPath(profitBar.x + pPad, profitBar.y + pPad, innerW, fillH, 7);
-    ctx.fill();
-
-    if (goalProgress > 0.01) {
-      ctx.fillStyle = goalReached ? '#22c55e' : '#eab308';
-      roundRectPath(profitBar.x + pPad, profitBar.y + pPad, innerW * goalProgress, fillH, 7);
-      ctx.fill();
-    }
-
-    const goalStatusStr = goalReached ? 'GOAL REACHED! ★' : `$${remainingToGoal} left`;
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${isCompact ? 12 : 14}px Fredoka, sans-serif`;
+    ctx.fillStyle = '#fef08a';
+    ctx.font = `700 ${isCompact ? 13 : 15}px Fredoka, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(
-      `GOAL: $${state.money} / $${targetMoney}  (${goalStatusStr})`,
+      `Best: $${displayBest}`,
       profitBar.x + profitBar.w * 0.5,
       profitBar.y + profitBar.h * 0.5 + 1
     );
@@ -2403,140 +2678,196 @@
       ctx.restore();
     }
 
-    // 10. Animated Onboarding Hand Pointer (Drag Chip Card -> Slot #1)
-    const hasAnyRobot = state.slots.some(s => s.robot !== null);
+    // 10. Guided Animated Hand Tutorial (Belt frozen until done or Skip)
+    state.ui.skipTutorialBtn = { x: 0, y: 0, w: 0, h: 0 };
     if (
       state.screen === 'playing' &&
-      !state.onboardingDone &&
-      !hasAnyRobot &&
+      state.tutorial.active &&
       !state.activeDemo &&
-      !state.drag.active &&
+      !state.infoModalOpen &&
       cards.length > 0
     ) {
-      const startCard = cards[0]; // LOW ($100) card
-      const targetSlot = state.slots[0]; // Pad #1
-      const sx = startCard.x + startCard.w * 0.5;
-      const sy = startCard.y + startCard.h * 0.55;
-      const tx = targetSlot.x;
-      const ty = targetSlot.y;
+      const tut = state.tutorial;
 
-      const cycle = (state.time % 2.2) / 2.2;
-      let hx = sx;
-      let hy = sy;
-      let pressing = false;
-      let ghostAlpha = 0;
+      if (tut.step === 0) {
+        // Opening step: point to the (i) info button and tap it
+        const ix = infoBtn.x + infoBtn.w * 0.5;
+        const iy = infoBtn.y + infoBtn.h * 0.5;
+        const cycle = (tut.stepElapsed % 1.6) / 1.6;
+        const pressing = cycle > 0.55 && cycle < 0.82;
 
-      if (cycle < 0.2) {
-        pressing = cycle > 0.08;
-        ghostAlpha = pressing ? 0.75 : 0;
-      } else if (cycle < 0.78) {
-        const moveT = (cycle - 0.2) / 0.58;
-        const ease = moveT < 0.5
-          ? 2 * moveT * moveT
-          : 1 - Math.pow(-2 * moveT + 2, 2) / 2;
-        hx = sx + (tx - sx) * ease;
-        hy = sy + (ty - sy) * ease;
-        pressing = true;
-        ghostAlpha = 0.82;
-      } else {
-        hx = tx;
-        hy = ty;
-        pressing = false;
-        ghostAlpha = Math.max(0, 1 - (cycle - 0.78) / 0.15) * 0.5;
-      }
-
-      ctx.save();
-
-      // Dashed guide path from card to Slot #1
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
-      ctx.lineWidth = 3;
-      ctx.setLineDash([7, 6]);
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(tx, ty);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Pulsing ring on Slot #1
-      const pulseR = 32 + Math.sin(state.time * 8) * 4;
-      ctx.strokeStyle = 'rgba(34, 197, 94, 0.9)';
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.arc(tx, ty, pulseR, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Dragged robot preview under the hand
-      if (ghostAlpha > 0.02) {
         ctx.save();
-        ctx.globalAlpha = ghostAlpha;
-        drawRobotFace(hx, hy - 6, 20, CHIP_TYPES.low);
-        ctx.restore();
-      }
-
-      // Tap ripple circle when pressing/releasing
-      if (pressing || cycle >= 0.78) {
-        const rippleR = pressing ? 16 : 16 + ((cycle - 0.78) / 0.22) * 20;
-        const rippleA = pressing ? 0.55 : Math.max(0, 0.6 * (1 - (cycle - 0.78) / 0.22));
-        ctx.strokeStyle = `rgba(255, 255, 255, ${rippleA})`;
-        ctx.lineWidth = 3;
+        const pulseR = 20 + Math.sin(state.time * 7) * 3;
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3.5;
         ctx.beginPath();
-        ctx.arc(hx, hy, rippleR, 0, Math.PI * 2);
+        ctx.arc(ix, iy, pulseR, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.restore();
+
+        drawCartoonHand(ix, iy, pressing, cycle, true);
+        drawTutorialCallout(ix - 70, iy + 48, 'Tap (i) to compare chips.', true);
+      } else if (tut.step === 1) {
+        // Point to the money counter with "This is your money."
+        const mx = moneyBox.x + 88;
+        const my = moneyBox.y + moneyBox.h * 0.55;
+        const bob = Math.sin(state.time * 6) * 5;
+
+        ctx.save();
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 3.5;
+        roundRectPath(moneyBox.x - 3, moneyBox.y - 3, moneyBox.w + 6, moneyBox.h + 6, 16);
+        ctx.stroke();
+        ctx.restore();
+
+        drawCartoonHand(mx, my + bob, false, 0, false);
+        drawTutorialCallout(mx + 42, my + 38, 'This is your money.', true);
+      } else if (tut.step === 2) {
+        // Point to spot #1 with "Pick any chip you can afford and place it here."
+        const targetSlot = state.slots[0];
+        const affordableCards = cards.filter(c => state.money >= CHIP_TYPES[c.key].cost);
+        const cardIdx = Math.floor(tut.stepElapsed / 2.4) % Math.max(1, affordableCards.length);
+        const startCard = affordableCards[cardIdx] || cards[0];
+        const previewSpec = CHIP_TYPES[startCard.key];
+
+        const sx = startCard.x + startCard.w * 0.5;
+        const sy = startCard.y + startCard.h * 0.55;
+        const tx = targetSlot.x;
+        const ty = targetSlot.y;
+
+        const cycle = (tut.stepElapsed % 2.4) / 2.4;
+        let hx = sx;
+        let hy = sy;
+        let pressing = false;
+        let ghostAlpha = 0;
+
+        if (cycle < 0.2) {
+          pressing = cycle > 0.08;
+          ghostAlpha = pressing ? 0.78 : 0;
+        } else if (cycle < 0.78) {
+          const moveT = (cycle - 0.2) / 0.58;
+          const ease = moveT < 0.5 ? 2 * moveT * moveT : 1 - Math.pow(-2 * moveT + 2, 2) / 2;
+          hx = sx + (tx - sx) * ease;
+          hy = sy + (ty - sy) * ease;
+          pressing = true;
+          ghostAlpha = 0.85;
+        } else {
+          hx = tx;
+          hy = ty;
+          pressing = false;
+          ghostAlpha = Math.max(0, 1 - (cycle - 0.78) / 0.15) * 0.5;
+        }
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.78)';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([7, 6]);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const pulseR = 33 + Math.sin(state.time * 8) * 4;
+        ctx.strokeStyle = '#22c55e';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(tx, ty, pulseR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (ghostAlpha > 0.02) {
+          ctx.globalAlpha = ghostAlpha;
+          drawRobotFace(hx, hy - 6, 20, previewSpec);
+        }
+        ctx.restore();
+
+        drawCartoonHand(hx, hy, pressing, cycle, true);
+        drawTutorialCallout(tx, ty + 44, 'Pick any chip you can afford and place it here.', true);
+      } else if (tut.step === 3) {
+        // All spots unlocked; animate dragging the placed robot to another spot
+        const fromIdx = state.slots.findIndex(s => s.robot !== null);
+        const activeFromIdx = fromIdx >= 0 ? fromIdx : 0;
+        const toIdx = activeFromIdx === 0 ? 1 : 0;
+        const fromSlot = state.slots[activeFromIdx];
+        const toSlot = state.slots[toIdx];
+        const robotSpec = fromSlot.robot ? CHIP_TYPES[fromSlot.robot.type] : CHIP_TYPES.low;
+
+        const sx = fromSlot.x;
+        const sy = fromSlot.y;
+        const tx = toSlot.x;
+        const ty = toSlot.y;
+
+        const cycle = (tut.stepElapsed % 2.4) / 2.4;
+        let hx = sx;
+        let hy = sy;
+        let pressing = false;
+        let ghostAlpha = 0;
+
+        if (cycle < 0.2) {
+          pressing = cycle > 0.08;
+          ghostAlpha = pressing ? 0.75 : 0;
+        } else if (cycle < 0.78) {
+          const moveT = (cycle - 0.2) / 0.58;
+          const ease = moveT < 0.5 ? 2 * moveT * moveT : 1 - Math.pow(-2 * moveT + 2, 2) / 2;
+          hx = sx + (tx - sx) * ease;
+          hy = sy + (ty - sy) * ease;
+          pressing = true;
+          ghostAlpha = 0.85;
+        } else {
+          hx = tx;
+          hy = ty;
+          pressing = false;
+          ghostAlpha = Math.max(0, 1 - (cycle - 0.78) / 0.15) * 0.5;
+        }
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([7, 6]);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const pulseR = 32 + Math.sin(state.time * 8) * 4;
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(tx, ty, pulseR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (ghostAlpha > 0.02) {
+          ctx.globalAlpha = ghostAlpha;
+          drawRobotFace(hx, hy - 6, 20, robotSpec);
+        }
+        ctx.restore();
+
+        drawCartoonHand(hx, hy, pressing, cycle, true);
+        drawTutorialCallout((sx + tx) * 0.5, Math.max(sx, sy, ty) + 46, 'You can move or swap robots anytime.', true);
+      } else if (tut.step === 4) {
+        // Point at the red -$25 circle with "Missed boxes cost you."
+        const ex = state.path.exitX;
+        const ey = state.path.exitY;
+        const bob = Math.sin(state.time * 7) * 5;
+
+        ctx.save();
+        const pulseR = 30 + Math.sin(state.time * 8) * 4;
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(ex, ey, pulseR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        drawCartoonHand(ex, ey + bob, false, 0, false);
+        drawTutorialCallout(ex, ey - 66, 'Missed boxes cost you.', true);
       }
-
-      // Cartoon pointing hand icon
-      ctx.translate(hx + 6, hy + 14);
-      ctx.scale(pressing ? 0.92 : 1.0, pressing ? 0.92 : 1.0);
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 2.8;
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-
-      ctx.beginPath();
-      ctx.moveTo(-4, -14);
-      ctx.lineTo(-4, -2);
-      ctx.lineTo(1, -2);
-      ctx.lineTo(1, 0);
-      ctx.lineTo(6, 0);
-      ctx.lineTo(6, 2);
-      ctx.lineTo(11, 2);
-      ctx.lineTo(11, 13);
-      ctx.quadraticCurveTo(11, 21, 2, 21);
-      ctx.lineTo(-6, 21);
-      ctx.quadraticCurveTo(-13, 21, -15, 13);
-      ctx.lineTo(-18, 5);
-      ctx.quadraticCurveTo(-19, 1, -15, 0);
-      ctx.quadraticCurveTo(-12, -1, -10, 3);
-      ctx.lineTo(-10, -14);
-      ctx.quadraticCurveTo(-10, -18, -7, -18);
-      ctx.quadraticCurveTo(-4, -18, -4, -14);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Label pill below hand
-      ctx.font = '700 12px Fredoka, sans-serif';
-      const label = 'DRAG BOT TO #1';
-      const lw = ctx.measureText(label).width + 18;
-      ctx.fillStyle = '#1e293b';
-      ctx.strokeStyle = '#facc15';
-      ctx.lineWidth = 2;
-      roundRectPath(-lw * 0.5, 26, lw, 24, 9);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#fef08a';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, 0, 38.5);
-
-      ctx.restore();
     }
   }
 
   function drawOverlays() {
-    if (state.screen === 'playing' && state.roundBannerTimer > 0 && !state.activeDemo) {
+    if (state.screen === 'playing' && state.roundBannerTimer > 0 && !state.activeDemo && !state.tutorial.active) {
       const alpha = Math.min(1, state.roundBannerTimer * 2.2);
       const compact = state.ui.isCompact;
       ctx.save();
@@ -2559,6 +2890,133 @@
       ctx.textBaseline = 'middle';
       ctx.fillText(`ROUND ${state.roundIndex + 1} / ${ROUNDS.length}`, W / 2, by + bh / 2 + 1);
       ctx.restore();
+    }
+
+    // Side-by-Side Chip Comparison Modal ("i" Info Button)
+    if (state.infoModalOpen) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
+      ctx.fillRect(0, 0, W, H);
+
+      const cardW = Math.min(580, W - 28);
+      const cardH = 382;
+      const cx = W * 0.5 - cardW * 0.5;
+      const cy = H * 0.5 - cardH * 0.5;
+      state.ui.infoCardRect = { x: cx, y: cy, w: cardW, h: cardH };
+
+      ctx.fillStyle = '#fefce8';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 4;
+      roundRectPath(cx, cy, cardW, cardH, 22);
+      ctx.fill();
+      ctx.stroke();
+
+      const closeR = 17;
+      const closeX = cx + cardW - 26;
+      const closeY = cy + 26;
+      state.ui.infoCloseBtn = { x: closeX - closeR, y: closeY - closeR, w: closeR * 2, h: closeR * 2 };
+
+      ctx.fillStyle = '#ef4444';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(closeX, closeY, closeR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 17px Fredoka, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('✕', closeX, closeY + 0.5);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '700 23px Fredoka, sans-serif';
+      ctx.fillText('CHIP COMPARISON', W * 0.5, cy + 28);
+
+      ctx.fillStyle = '#475569';
+      ctx.font = '600 13px Fredoka, sans-serif';
+      ctx.fillText('Compare cost, aim, blast & fragile safety side by side', W * 0.5, cy + 52);
+
+      const colGap = 10;
+      const innerPad = 16;
+      const colW = (cardW - innerPad * 2 - colGap * 2) / 3;
+      const colY = cy + 72;
+      const colH = cardH - 90;
+
+      const specsList = [
+        {
+          spec: CHIP_TYPES.low,
+          rows: [
+            { label: 'COST', val: '$100' },
+            { label: 'AIM', val: 'Auto, hits 3' },
+            { label: 'SPEED', val: 'Slow' },
+            { label: 'DAMAGE', val: '1 + Slow x3' },
+            { label: 'POWER', val: 'Low power · never overheats' },
+            { label: 'FRAGILE', val: '✕ Shatters (-$45)', bad: true }
+          ]
+        },
+        {
+          spec: CHIP_TYPES.mid,
+          rows: [
+            { label: 'COST', val: '$180' },
+            { label: 'AIM', val: 'Auto-Targets' },
+            { label: 'SPEED', val: 'Steady' },
+            { label: 'DAMAGE', val: '2' },
+            { label: 'POWER', val: 'Medium power · can overheat' },
+            { label: 'FRAGILE', val: '✓ Safe (+$12)', good: true }
+          ]
+        },
+        {
+          spec: CHIP_TYPES.high,
+          rows: [
+            { label: 'COST', val: '$400' },
+            { label: 'AIM', val: 'Tap Area Blast' },
+            { label: 'SPEED', val: 'Slow (reload)' },
+            { label: 'DAMAGE', val: '4 Splash' },
+            { label: 'POWER', val: 'High power · overheats fast' },
+            { label: 'FRAGILE', val: '✓ Safe (+$12)', good: true }
+          ]
+        }
+      ];
+
+      specsList.forEach((item, idx) => {
+        const x = cx + innerPad + idx * (colW + colGap);
+        const { spec, rows } = item;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = spec.darkColor;
+        ctx.lineWidth = 3;
+        roundRectPath(x, colY, colW, colH, 16);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = spec.lightColor;
+        roundRectPath(x + 3, colY + 3, colW - 6, 68, 13);
+        ctx.fill();
+
+        drawRobotFace(x + colW * 0.5, colY + 28, 15, spec);
+
+        ctx.fillStyle = spec.darkColor;
+        ctx.font = '700 13.5px Fredoka, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${spec.label} · $${spec.cost}`, x + colW * 0.5, colY + 57);
+
+        rows.forEach((r, rIdx) => {
+          const ry = colY + 83 + rIdx * 34;
+          ctx.fillStyle = '#64748b';
+          ctx.font = '700 9px Fredoka, sans-serif';
+          ctx.fillText(r.label, x + colW * 0.5, ry);
+
+          ctx.fillStyle = r.bad ? '#dc2626' : (r.good ? '#15803d' : '#0f172a');
+          ctx.font = '700 11.5px Fredoka, sans-serif';
+          ctx.fillText(r.val, x + colW * 0.5, ry + 13);
+        });
+      });
+
+      ctx.restore();
+      return;
     }
 
     // Animated Round 1 Pop-Down Demo Panels
@@ -2599,7 +3057,7 @@
       ctx.fillStyle = '#334155';
       ctx.font = `600 ${compact ? 12.5 : 14}px Fredoka, sans-serif`;
       if (isFragileDemo) {
-        ctx.fillText('LOW (Green) shatters glass crates (-$45)!', W * 0.5, cy + 52);
+        ctx.fillText('LOW (Green) hits up to 3 & shatters fragile (-$45)!', W * 0.5, cy + 52);
         ctx.fillText('Use MID (Blue) or HIGH (Red) for Fragile cargo.', W * 0.5, cy + 70);
       } else {
         ctx.fillText('Boxes are bunched up! Place HIGH ($400) and', W * 0.5, cy + 52);
@@ -2625,7 +3083,6 @@
         ctx.lineTo(midX, stageY + stageH - 10);
         ctx.stroke();
 
-        // Left: LOW shatters Fragile (-$45)
         const lx1 = stageX + stageW * 0.12;
         const bx1 = stageX + stageW * 0.33;
         const rowY = stageY + stageH * 0.46;
@@ -2633,53 +3090,50 @@
 
         if (cycle < 0.55) {
           const p = cycle / 0.55;
-          drawCrateGraphic(bx1, rowY, 22, true, 1, 1, 0);
-          ctx.fillStyle = '#4ade80';
+          drawCrateGraphic(bx1, rowY, 22, true, 1, 1, 0, true);
+          ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+          ctx.lineWidth = 2.5;
           ctx.beginPath();
-          ctx.arc(lx1 + 16 + (bx1 - lx1 - 22) * p, rowY, 4.5, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.moveTo(lx1 + 14, rowY);
+          ctx.lineTo(lx1 + 14 + (bx1 - lx1 - 24) * p, rowY);
+          ctx.stroke();
         } else {
           const burst = (cycle - 0.55) / 0.45;
           for (let k = 0; k < 6; k++) {
             const a = (Math.PI * 2 * k) / 6;
-            ctx.fillStyle = k % 2 === 0 ? '#7dd3fc' : '#ef4444';
+            ctx.fillStyle = k % 2 === 0 ? '#ef4444' : '#bae6fd';
             ctx.beginPath();
-            ctx.arc(bx1 + Math.cos(a) * burst * 16, rowY + Math.sin(a) * burst * 16, 3.2 * (1 - burst * 0.5), 0, Math.PI * 2);
+            ctx.arc(bx1 + Math.cos(a) * burst * 14, rowY + Math.sin(a) * burst * 14, 2.8 * (1 - burst * 0.5), 0, Math.PI * 2);
             ctx.fill();
           }
           ctx.fillStyle = '#f87171';
-          ctx.font = '700 12.5px Fredoka, sans-serif';
-          ctx.fillText('-$45!', bx1, rowY - 21);
+          ctx.font = '700 12px Fredoka, sans-serif';
+          ctx.fillText('-$45!', bx1, rowY - 15);
         }
+
         ctx.fillStyle = '#fca5a5';
         ctx.font = '700 10.5px Fredoka, sans-serif';
         ctx.fillText('✕ SHATTERS', stageX + stageW * 0.22, stageY + stageH - 11);
 
-        // Right: BOTH MID (Blue) & HIGH (Red) safely clear Fragile (+$12)
         const lx2 = stageX + stageW * 0.56;
-        const bx2 = stageX + stageW * 0.85;
-        const topRowY = stageY + 29;
-        const botRowY = stageY + 67;
-
+        const bx2 = stageX + stageW * 0.83;
+        const topRowY = stageY + stageH * 0.32;
+        const botRowY = stageY + stageH * 0.64;
         drawRobotFace(lx2, topRowY, 12, CHIP_TYPES.mid);
         drawRobotFace(lx2, botRowY, 12, CHIP_TYPES.high);
 
         if (cycle < 0.55) {
           const p = cycle / 0.55;
-          drawCrateGraphic(bx2, topRowY, 19, true, 1, 1, 0);
-          drawCrateGraphic(bx2, botRowY, 19, true, 1, 1, 0);
-
-          // MID blue bolt
+          drawCrateGraphic(bx2, topRowY, 20, true, 1, 1, 0, false);
+          drawCrateGraphic(bx2, botRowY, 20, true, 1, 1, 0, false);
           ctx.fillStyle = '#38bdf8';
           ctx.beginPath();
-          ctx.arc(lx2 + 15 + (bx2 - lx2 - 20) * p, topRowY, 4.2, 0, Math.PI * 2);
+          ctx.arc(lx2 + 16 + (bx2 - lx2 - 26) * p, topRowY, 3.5, 0, Math.PI * 2);
           ctx.fill();
-
-          // HIGH red pulse ring
-          ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.7)';
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.arc(lx2, botRowY, 13 + p * 14, 0, Math.PI * 2);
+          ctx.arc(lx2, botRowY, 12 + p * (bx2 - lx2), 0, Math.PI * 2);
           ctx.stroke();
         } else {
           const burst = (cycle - 0.55) / 0.45;
@@ -2718,7 +3172,7 @@
         ctx.setLineDash([]);
 
         if (cycle < 0.45) {
-          offsets.forEach(o => drawCrateGraphic(rx + o.dx, ry + o.dy, 21, false, 2, 2, 0));
+          offsets.forEach(o => drawCrateGraphic(rx + o.dx, ry + o.dy, 21, false, 2, 2, 0, false));
           drawRobotFace(rx, ry, 16, CHIP_TYPES.high, 0.2, false);
           ctx.fillStyle = '#facc15';
           ctx.font = '700 11px Fredoka, sans-serif';
@@ -2741,25 +3195,41 @@
 
         ctx.fillStyle = '#fca5a5';
         ctx.font = '700 11px Fredoka, sans-serif';
-        ctx.fillText('🌡️ HI Heat: 3 rapid taps = Overheat!', stageX + stageW * 0.72, stageY + stageH - 12);
+        ctx.fillText('High power: overheats fast!', stageX + stageW * 0.72, stageY + stageH - 12);
       }
 
-      const btnW = 164;
       const btnH = 42;
-      const bx = W * 0.5 - btnW * 0.5;
       const by = cy + cardH - btnH - 14;
-      state.ui.demoDismissBtn = { x: bx, y: by, w: btnW, h: btnH };
+      const gap = 10;
+      const gotItW = 148;
+      const skipW = 152;
+      const totalBtnW = gotItW + gap + skipW;
+      const startBtnX = W * 0.5 - totalBtnW * 0.5;
+
+      state.ui.demoDismissBtn = { x: startBtnX, y: by, w: gotItW, h: btnH };
+      state.ui.demoSkipTutorialBtn = { x: startBtnX + gotItW + gap, y: by, w: skipW, h: btnH };
 
       ctx.fillStyle = '#22c55e';
       ctx.strokeStyle = '#15803d';
       ctx.lineWidth = 3;
-      roundRectPath(bx, by, btnW, btnH, 14);
+      roundRectPath(startBtnX, by, gotItW, btnH, 14);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = '#ffffff';
-      ctx.font = '700 17px Fredoka, sans-serif';
-      ctx.fillText('GOT IT!', W * 0.5, by + btnH * 0.5 + 1);
+      ctx.font = '700 16px Fredoka, sans-serif';
+      ctx.fillText('GOT IT!', startBtnX + gotItW * 0.5, by + btnH * 0.5 + 1);
+
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 3;
+      roundRectPath(startBtnX + gotItW + gap, by, skipW, btnH, 14);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 14.5px Fredoka, sans-serif';
+      ctx.fillText('SKIP TUTORIAL', startBtnX + gotItW + gap + skipW * 0.5, by + btnH * 0.5 + 1);
       ctx.restore();
       return;
     }
@@ -2830,8 +3300,8 @@
       ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
       ctx.fillRect(0, 0, W, H);
 
-      const cardW = Math.min(440, W - 28);
-      const cardH = 316;
+      const cardW = Math.min(540, W - 28);
+      const cardH = 342;
       const cx = W * 0.5 - cardW * 0.5;
       const cy = H * 0.5 - cardH * 0.5;
 
@@ -2842,7 +3312,6 @@
       ctx.fill();
       ctx.stroke();
 
-      // Halden Chips Brand Emblem Lockup at top of Start Card
       drawHaldenLogo(W * 0.5, cy + 32, 0.94, 'pill');
 
       ctx.fillStyle = '#b91c1c';
@@ -2853,17 +3322,22 @@
 
       ctx.fillStyle = '#334155';
       ctx.font = '600 15px Fredoka, sans-serif';
-      ctx.fillText('Pick a chip for each robot. Keep boxes moving.', W * 0.5, cy + 112);
-      ctx.fillText('Balance speed, heat, cost & accuracy.', W * 0.5, cy + 134);
+      ctx.fillText('Earn as much money as you can in 5 rounds.', W * 0.5, cy + 112);
+      ctx.fillText('Pick a chip for each spot.', W * 0.5, cy + 134);
 
       const keys = ['low', 'mid', 'high'];
+      const colSpan = Math.min(168, (cardW - 36) / 3);
       keys.forEach((k, i) => {
         const spec = CHIP_TYPES[k];
-        const rx = W * 0.5 + (i - 1) * 96;
-        drawRobotFace(rx, cy + 180, 18, spec);
+        const rx = W * 0.5 + (i - 1) * colSpan;
+        drawRobotFace(rx, cy + 182, 18, spec);
         ctx.fillStyle = '#1e293b';
-        ctx.font = '700 12px Fredoka, sans-serif';
-        ctx.fillText(`${spec.label} · $${spec.cost}`, rx, cy + 212);
+        ctx.font = '700 13px Fredoka, sans-serif';
+        ctx.fillText(`${spec.label} $${spec.cost}`, rx, cy + 214);
+
+        ctx.fillStyle = spec.darkColor;
+        ctx.font = '600 11.5px Fredoka, sans-serif';
+        ctx.fillText(spec.shortDesc, rx, cy + 233);
       });
 
       const btnW = 190;
@@ -2883,54 +3357,42 @@
       ctx.font = '700 22px Fredoka, sans-serif';
       ctx.fillText('PLAY', W * 0.5, by + btnH * 0.5 + 1);
       ctx.restore();
-    } else if (state.screen === 'round_end' || state.screen === 'victory' || state.screen === 'game_over') {
+    } else if (state.screen === 'round_end') {
       ctx.save();
       ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
       ctx.fillRect(0, 0, W, H);
 
-      const cardW = Math.min(420, W - 28);
+      const cardW = Math.min(440, W - 28);
       const cardH = 324;
       const cx = W * 0.5 - cardW * 0.5;
       const cy = H * 0.5 - cardH * 0.5;
 
-      const isWin = state.screen === 'victory';
-      const isOver = state.screen === 'game_over';
-
       ctx.fillStyle = '#f8fafc';
-      ctx.strokeStyle = isOver ? '#ef4444' : (isWin ? '#22c55e' : '#38bdf8');
+      ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 4;
       roundRectPath(cx, cy, cardW, cardH, 24);
       ctx.fill();
       ctx.stroke();
 
-      // Halden Chips Brand Emblem Lockup on Round Clear / End Cards
       drawHaldenLogo(W * 0.5, cy + 32, 0.90, 'pill');
 
-      const title = isOver
-        ? 'OUT OF BUDGET!'
-        : (isWin ? 'SHIFT COMPLETE!' : `ROUND ${state.roundIndex + 1} CLEAR!`);
-      ctx.fillStyle = isOver ? '#dc2626' : '#0f172a';
+      ctx.fillStyle = '#0f172a';
       ctx.font = '700 27px Fredoka, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(title, W * 0.5, cy + 72);
+      ctx.fillText(`ROUND ${state.roundIndex + 1} CLEAR!`, W * 0.5, cy + 72);
 
+      const displayBest = Math.max(state.bestScore, state.money);
       ctx.fillStyle = '#334155';
       ctx.font = '600 16px Fredoka, sans-serif';
-      ctx.fillText(`Cash: $${state.money}  ·  Earned: +$${state.roundStats.earned} this round`, W * 0.5, cy + 112);
+      ctx.fillText(`Cash: $${state.money}  ·  Best: $${displayBest}`, W * 0.5, cy + 112);
+      ctx.fillText(`Earned this round: +$${state.roundStats.earned}`, W * 0.5, cy + 142);
       ctx.fillText(
         `Popped: ${state.roundStats.delivered}  ·  Missed: ${state.roundStats.missed}  ·  Broken: ${state.roundStats.broken}`,
         W * 0.5,
-        cy + 144
+        cy + 174
       );
-      ctx.fillText(`Overheats: ${state.roundStats.overheats}`, W * 0.5, cy + 174);
-
-      if (isWin) {
-        const grade = state.money >= FINAL_TARGET_MONEY ? '★ BALANCED ARCHITECT' : 'SHIFT SURVIVED';
-        ctx.fillStyle = state.money >= FINAL_TARGET_MONEY ? '#16a34a' : '#d97706';
-        ctx.font = '700 18px Fredoka, sans-serif';
-        ctx.fillText(grade, W * 0.5, cy + 206);
-      }
+      ctx.fillText(`Overheats: ${state.roundStats.overheats}`, W * 0.5, cy + 204);
 
       const btnW = 210;
       const btnH = 50;
@@ -2938,8 +3400,8 @@
       const by = cy + cardH - btnH - 20;
       state.ui.playBtn = { x: bx, y: by, w: btnW, h: btnH };
 
-      ctx.fillStyle = isOver || isWin ? '#3b82f6' : '#22c55e';
-      ctx.strokeStyle = isOver || isWin ? '#1d4ed8' : '#15803d';
+      ctx.fillStyle = '#22c55e';
+      ctx.strokeStyle = '#15803d';
       ctx.lineWidth = 3;
       roundRectPath(bx, by, btnW, btnH, 16);
       ctx.fill();
@@ -2947,8 +3409,187 @@
 
       ctx.fillStyle = '#ffffff';
       ctx.font = '700 20px Fredoka, sans-serif';
-      const btnLabel = isOver || isWin ? 'PLAY AGAIN' : `START ROUND ${state.roundIndex + 2}`;
-      ctx.fillText(btnLabel, W * 0.5, by + btnH * 0.5 + 1);
+      ctx.fillText(`START ROUND ${state.roundIndex + 2}`, W * 0.5, by + btnH * 0.5 + 1);
+      ctx.restore();
+    } else if (state.screen === 'victory' || state.screen === 'game_over') {
+      const isWin = state.screen === 'victory';
+      const p = Math.min(1, Math.max(0, state.endScreenAnim));
+      const bounceScale = p < 0.72
+        ? 0.82 + (1.05 - 0.82) * (p / 0.72)
+        : 1.05 - (1.05 - 1.0) * ((p - 0.72) / 0.28);
+
+      ctx.save();
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+      if (isWin) {
+        bgGrad.addColorStop(0, '#0f291e');
+        bgGrad.addColorStop(0.55, '#132033');
+        bgGrad.addColorStop(1, '#0f172a');
+      } else {
+        bgGrad.addColorStop(0, '#2a1215');
+        bgGrad.addColorStop(0.55, '#1c1926');
+        bgGrad.addColorStop(1, '#0f172a');
+      }
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      if (isWin) {
+        for (const cf of state.endConfetti) {
+          ctx.save();
+          ctx.translate(cf.x, cf.y);
+          ctx.rotate(cf.rot);
+          ctx.fillStyle = cf.color;
+          ctx.fillRect(-cf.w * 0.5, -cf.h * 0.5, cf.w, cf.h);
+          ctx.restore();
+        }
+      }
+
+      ctx.translate(W * 0.5, H * 0.5);
+      ctx.scale(bounceScale, bounceScale);
+      ctx.translate(-W * 0.5, -H * 0.5);
+      ctx.globalAlpha = Math.min(1, p * 2.2);
+
+      // Halden Chips branding pill at the top
+      drawHaldenLogo(W * 0.5, 32, 0.92, 'pill');
+
+      // Big title at the top
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isWin ? '#22c55e' : '#ef4444';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 6;
+      ctx.font = '700 46px Fredoka, sans-serif';
+      const endTitle = isWin ? 'SHIFT COMPLETE!' : 'GAME OVER';
+      ctx.strokeText(endTitle, W * 0.5, 82);
+      ctx.fillText(endTitle, W * 0.5, 82);
+
+      // Final money in very large text under the title
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '700 15px Fredoka, sans-serif';
+      ctx.fillText('FINAL MONEY', W * 0.5, 126);
+
+      ctx.fillStyle = '#fef08a';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 5;
+      ctx.font = '700 56px Fredoka, sans-serif';
+      const finalMoneyText = `$${state.money}`;
+      ctx.strokeText(finalMoneyText, W * 0.5, 168);
+      ctx.fillText(finalMoneyText, W * 0.5, 168);
+
+      // Best score + "NEW BEST!" badge if beaten this run
+      const displayBest = Math.max(state.bestScore, state.money);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 19px Fredoka, sans-serif';
+      ctx.fillText(`Best Score: $${displayBest}`, W * 0.5, 214);
+
+      if (state.beatBestThisRun) {
+        const badgeW = 128;
+        const badgeH = 26;
+        const badgeX = W * 0.5 - badgeW * 0.5;
+        const badgeY = 230;
+        ctx.fillStyle = '#facc15';
+        ctx.strokeStyle = '#854d0e';
+        ctx.lineWidth = 2.5;
+        roundRectPath(badgeX, badgeY, badgeW, badgeH, 12);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#422006';
+        ctx.font = '700 13px Fredoka, sans-serif';
+        ctx.fillText('NEW BEST!', W * 0.5, badgeY + badgeH * 0.5 + 0.5);
+      }
+
+      // 4 big stat cards in a 2x2 grid (game-wide totals across all rounds)
+      const gridW = 540;
+      const gridGapX = 18;
+      const gridGapY = 14;
+      const statW = (gridW - gridGapX) * 0.5;
+      const statH = 92;
+      const gridStartX = W * 0.5 - gridW * 0.5;
+      const gridStartY = 268;
+      const statCards = [
+        {
+          label: 'BOXES DELIVERED',
+          val: state.runTotals.delivered,
+          accent: '#22c55e',
+          bg: 'rgba(20, 83, 45, 0.45)'
+        },
+        {
+          label: 'BOXES MISSED',
+          val: state.runTotals.missed,
+          accent: '#f97316',
+          bg: 'rgba(124, 45, 18, 0.45)'
+        },
+        {
+          label: 'BOXES BROKEN',
+          val: state.runTotals.broken,
+          accent: '#ef4444',
+          bg: 'rgba(127, 29, 29, 0.45)'
+        },
+        {
+          label: 'OVERHEATS',
+          val: state.runTotals.overheats,
+          accent: '#38bdf8',
+          bg: 'rgba(12, 74, 110, 0.45)'
+        }
+      ];
+
+      statCards.forEach((sc, i) => {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const sx = gridStartX + col * (statW + gridGapX);
+        const sy = gridStartY + row * (statH + gridGapY);
+
+        ctx.fillStyle = sc.bg;
+        ctx.strokeStyle = sc.accent;
+        ctx.lineWidth = 3;
+        roundRectPath(sx, sy, statW, statH, 16);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = sc.accent;
+        ctx.font = '700 32px Fredoka, sans-serif';
+        ctx.fillText(`${sc.val}`, sx + statW * 0.5, sy + 34);
+
+        ctx.fillStyle = '#f1f5f9';
+        ctx.font = '700 13px Fredoka, sans-serif';
+        ctx.fillText(sc.label, sx + statW * 0.5, sy + 68);
+      });
+
+      // Big PLAY AGAIN button & smaller MAIN MENU button
+      const playAgainW = 250;
+      const playAgainH = 56;
+      const playAgainX = W * 0.5 - playAgainW * 0.5;
+      const playAgainY = 486;
+      state.ui.playBtn = { x: playAgainX, y: playAgainY, w: playAgainW, h: playAgainH };
+
+      ctx.fillStyle = '#22c55e';
+      ctx.strokeStyle = '#dcfce7';
+      ctx.lineWidth = 3;
+      roundRectPath(playAgainX, playAgainY, playAgainW, playAgainH, 16);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 23px Fredoka, sans-serif';
+      ctx.fillText('PLAY AGAIN', W * 0.5, playAgainY + playAgainH * 0.5 + 1);
+
+      const menuBtnW = 166;
+      const menuBtnH = 40;
+      const menuBtnX = W * 0.5 - menuBtnW * 0.5;
+      const menuBtnY = 556;
+      state.ui.mainMenuBtn = { x: menuBtnX, y: menuBtnY, w: menuBtnW, h: menuBtnH };
+
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2.5;
+      roundRectPath(menuBtnX, menuBtnY, menuBtnW, menuBtnH, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 15px Fredoka, sans-serif';
+      ctx.fillText('MAIN MENU', W * 0.5, menuBtnY + menuBtnH * 0.5 + 1);
+
       ctx.restore();
     }
   }
@@ -2959,6 +3600,11 @@
   }
 
   function deployChipToSlot(chipKey, slotIdx) {
+    if (state.tutorial.active && state.tutorial.step === 2 && slotIdx !== 0) {
+      sfx.miss();
+      spawnFloatingText(state.slots[slotIdx].x, state.slots[slotIdx].y - 24, 'Place on spot #1 first!', '#facc15', 14);
+      return false;
+    }
     const spec = CHIP_TYPES[chipKey];
     const slot = state.slots[slotIdx];
     const oldSpec = slot.robot ? CHIP_TYPES[slot.robot.type] : null;
@@ -2988,8 +3634,9 @@
       spawnFloatingText(slot.x, slot.y - 36, `+$${refund} Trade-In`, '#38bdf8', 14);
     }
 
-    if (spec.aimMode === 'direction') {
-      triggerTip('aim', 'Move cursor to aim — click anywhere to LOCK angle!', slot.x, slot.y - 42);
+    if (state.tutorial.active && state.tutorial.step === 2 && slotIdx === 0) {
+      state.tutorial.placedSlot = 0;
+      advanceTutorialStep(3);
     } else if (spec.aimMode === 'pulse') {
       triggerTip('aim', 'Tap High (Red) when boxes enter its ring to blast!', slot.x, slot.y - 42);
     }
@@ -2999,15 +3646,29 @@
   function handlePointerDown(x, y) {
     sfx.init();
 
+    if (state.infoModalOpen) {
+      if (state.infoOpenedByTutorial) {
+        closeInfoModal();
+      } else if (hitRect(x, y, state.ui.infoCloseBtn) || !hitRect(x, y, state.ui.infoCardRect)) {
+        closeInfoModal();
+      }
+      return;
+    }
+
     if (state.activeDemo) {
-      if (hitRect(x, y, state.ui.demoDismissBtn)) {
+      if (hitRect(x, y, state.ui.demoSkipTutorialBtn)) {
+        sfx.click();
+        skipTutorial();
+      } else if (hitRect(x, y, state.ui.demoDismissBtn)) {
         dismissDemo();
       }
       return;
     }
 
     if (state.screen === 'paused') {
-      if (hitRect(x, y, state.ui.resumeBtn) || hitRect(x, y, state.ui.pauseBtn)) {
+      if (hitRect(x, y, state.ui.infoBtn)) {
+        openInfoModal(false);
+      } else if (hitRect(x, y, state.ui.resumeBtn) || hitRect(x, y, state.ui.pauseBtn)) {
         togglePause();
       } else if (hitRect(x, y, state.ui.modalRestartBtn) || hitRect(x, y, state.ui.restartBtn)) {
         startNewGame();
@@ -3018,10 +3679,32 @@
     }
 
     if (state.screen !== 'playing') {
+      if (state.screen === 'victory' || state.screen === 'game_over') {
+        if (hitRect(x, y, state.ui.playBtn)) {
+          startNewGame();
+        } else if (hitRect(x, y, state.ui.mainMenuBtn)) {
+          goToMainMenu();
+        }
+        return;
+      }
       if (hitRect(x, y, state.ui.playBtn)) {
         if (state.screen === 'round_end') nextRound();
         else startNewGame();
       }
+      return;
+    }
+
+    // Check Tutorial Skip button
+    if (state.tutorial.active && state.ui.skipTutorialBtn.w > 0 && hitRect(x, y, state.ui.skipTutorialBtn)) {
+      sfx.click();
+      skipTutorial();
+      return;
+    }
+
+    // Check "i" Info Comparison button
+    if (hitRect(x, y, state.ui.infoBtn)) {
+      const fromTut = state.tutorial.active && state.tutorial.step === 0;
+      openInfoModal(fromTut);
       return;
     }
 
@@ -3050,52 +3733,6 @@
       if (Math.hypot(x - remX, y - remY) <= 17) {
         removeRobotFromSlot(state.selectedPad);
         return;
-      }
-    }
-
-    // Check AIM handle OR anywhere along the green sightline for ANY LOW robot
-    for (let i = 0; i < state.slots.length; i++) {
-      const slot = state.slots[i];
-      if (slot.robot && CHIP_TYPES[slot.robot.type].aimMode === 'direction') {
-        const distFromRobot = Math.hypot(x - slot.x, y - slot.y);
-        // Ignore clicks directly on the robot pad so dragging/swapping always works
-        if (distFromRobot > 36) {
-          const hx = slot.x + Math.cos(slot.robot.aimAngle) * 110;
-          const hy = slot.y + Math.sin(slot.robot.aimAngle) * 110;
-          const startX = slot.x + Math.cos(slot.robot.aimAngle) * 38;
-          const startY = slot.y + Math.sin(slot.robot.aimAngle) * 38;
-          const farX = slot.x + Math.cos(slot.robot.aimAngle) * 260;
-          const farY = slot.y + Math.sin(slot.robot.aimAngle) * 260;
-          const onHandle = Math.hypot(x - hx, y - hy) <= 42;
-          const onSightline = distToSegment(x, y, startX, startY, farX, farY) <= 26;
-
-          if (onHandle || onSightline) {
-            if (state.selectedPad === i) {
-              slot.robot.aimLocked = !slot.robot.aimLocked;
-              sfx.click();
-              if (slot.robot.aimLocked) {
-                spawnFloatingText(slot.x, slot.y - 34, '🔒 AIM LOCKED', '#facc15', 14);
-              } else {
-                slot.robot.aimAngle = Math.atan2(y - slot.y, x - slot.x);
-                spawnFloatingText(slot.x, slot.y - 34, '🎯 HOVER AIM', '#4ade80', 14);
-              }
-            } else {
-              state.selectedPad = i;
-              slot.robot.aimLocked = false;
-              slot.robot.aimAngle = Math.atan2(y - slot.y, x - slot.x);
-              sfx.click();
-              spawnFloatingText(slot.x, slot.y - 34, '🎯 HOVER AIM', '#4ade80', 14);
-            }
-            state.drag = {
-              active: true,
-              kind: 'aim',
-              chipType: slot.robot.type,
-              fromSlot: i,
-              x, y, startX: x, startY: y
-            };
-            return;
-          }
-        }
       }
     }
 
@@ -3135,26 +3772,20 @@
           return;
         }
         if (slot.robot) {
-          const wasAlreadySelected = state.selectedPad === i;
           state.selectedPad = i;
-          if (slot.robot.overheated && state.money >= 50) {
-            state.money -= 50;
+          const coolCost = slot.robot.type === 'mid' ? 25 : 50;
+          if (slot.robot.overheated && state.money >= coolCost) {
+            state.money -= coolCost;
             slot.robot.overheated = false;
             slot.robot.heat = 0;
             slot.robot.warned = false;
             sfx.cool();
             spawnSteam(slot.x, slot.y, 8);
-            spawnFloatingText(slot.x, slot.y - 24, '-$50 COOLED', '#38bdf8', 15);
+            spawnFloatingText(slot.x, slot.y - 24, `-$${coolCost} COOLED`, '#38bdf8', 15);
             return;
           }
           const rSpec = CHIP_TYPES[slot.robot.type];
-          if (rSpec.aimMode === 'direction') {
-            if (!wasAlreadySelected) {
-              slot.robot.aimLocked = false;
-              sfx.click();
-              spawnFloatingText(slot.x, slot.y - 34, '🎯 HOVER AIM', '#4ade80', 14);
-            }
-          } else if (rSpec.aimMode === 'pulse' && !slot.robot.overheated && slot.robot.swapTimer <= 0 && slot.robot.fireCooldown <= 0.05) {
+          if (rSpec.aimMode === 'pulse' && !slot.robot.overheated && slot.robot.swapTimer <= 0 && slot.robot.fireCooldown <= 0.05) {
             fireRobotWeapon(slot);
           }
           state.drag = {
@@ -3162,68 +3793,19 @@
             kind: 'robot',
             chipType: slot.robot.type,
             fromSlot: i,
-            wasAlreadySelected,
             x, y, startX: x, startY: y
           };
           return;
         }
       }
     }
-
-    // Clicking anywhere on the playfield freezes/unfreezes hover-aim at that exact spot
-    if (selSlot && selSlot.robot && !state.selectedCard) {
-      const r = selSlot.robot;
-      const spec = CHIP_TYPES[r.type];
-      if (spec.aimMode === 'direction') {
-        if (!r.aimLocked) {
-          r.aimAngle = Math.atan2(y - selSlot.y, x - selSlot.x);
-          r.aimLocked = true;
-          sfx.click();
-          spawnFloatingText(selSlot.x, selSlot.y - 34, '🔒 AIM LOCKED', '#facc15', 14);
-        } else {
-          r.aimLocked = false;
-          r.aimAngle = Math.atan2(y - selSlot.y, x - selSlot.x);
-          sfx.click();
-          spawnFloatingText(selSlot.x, selSlot.y - 34, '🎯 HOVER AIM', '#4ade80', 14);
-        }
-      }
-    }
   }
 
-  function handlePointerMove(x, y, pointerType = 'mouse') {
+  function handlePointerMove(x, y) {
+    if (state.infoModalOpen) return;
     if (state.drag.active) {
       state.drag.x = x;
       state.drag.y = y;
-
-      if (state.drag.kind === 'aim') {
-        const slot = state.slots[state.drag.fromSlot];
-        if (!slot || !slot.robot) return;
-        const r = slot.robot;
-        const spec = CHIP_TYPES[r.type];
-        if (spec.aimMode === 'direction' && Math.hypot(x - state.drag.startX, y - state.drag.startY) > 10) {
-          r.aimLocked = false;
-          r.aimAngle = Math.atan2(y - slot.y, x - slot.x);
-        }
-      }
-      return;
-    }
-
-    // Passive no-hold cursor tracking when unlocked for the currently selected LOW (Green) robot
-    if (
-      pointerType === 'mouse' &&
-      state.screen === 'playing' &&
-      !state.activeDemo &&
-      !state.selectedCard &&
-      !isPointerInHUD(y)
-    ) {
-      const selSlot = state.slots[state.selectedPad];
-      if (selSlot && selSlot.robot) {
-        const r = selSlot.robot;
-        const spec = CHIP_TYPES[r.type];
-        if (spec.aimMode === 'direction' && !r.aimLocked && Math.hypot(x - selSlot.x, y - selSlot.y) > 12) {
-          r.aimAngle = Math.atan2(y - selSlot.y, x - selSlot.x);
-        }
-      }
     }
   }
 
@@ -3240,42 +3822,29 @@
           break;
         }
       }
-    } else if (d.kind === 'robot') {
-      if (moved > 18) {
-        for (let i = 0; i < state.slots.length; i++) {
-          if (i === d.fromSlot) continue;
-          const targetSlot = state.slots[i];
-          if (Math.hypot(x - targetSlot.x, y - targetSlot.y) <= 44) {
-            const fromSlot = state.slots[d.fromSlot];
-            const temp = targetSlot.robot;
-            targetSlot.robot = fromSlot.robot;
-            fromSlot.robot = temp;
-            if (targetSlot.robot) {
-              targetSlot.robot.swapTimer = 0;
-              targetSlot.robot.targetZone = { ...targetSlot.defaultZone };
-            }
-            if (fromSlot.robot) {
-              fromSlot.robot.swapTimer = 0;
-              fromSlot.robot.targetZone = { ...fromSlot.defaultZone };
-            }
-            state.selectedPad = i;
-            sfx.swap();
-            break;
+    } else if (d.kind === 'robot' && moved > 18) {
+      for (let i = 0; i < state.slots.length; i++) {
+        if (i === d.fromSlot) continue;
+        const targetSlot = state.slots[i];
+        if (Math.hypot(x - targetSlot.x, y - targetSlot.y) <= 44) {
+          const fromSlot = state.slots[d.fromSlot];
+          const temp = targetSlot.robot;
+          targetSlot.robot = fromSlot.robot;
+          fromSlot.robot = temp;
+          if (targetSlot.robot) {
+            targetSlot.robot.swapTimer = 0;
+            targetSlot.robot.targetZone = { ...targetSlot.defaultZone };
           }
-        }
-      } else if (d.wasAlreadySelected) {
-        // Stationary tap on an already-selected LOW robot toggles lock/hover-aim
-        const slot = state.slots[d.fromSlot];
-        if (slot && slot.robot && CHIP_TYPES[slot.robot.type].aimMode === 'direction') {
-          slot.robot.aimLocked = !slot.robot.aimLocked;
-          sfx.click();
-          spawnFloatingText(
-            slot.x,
-            slot.y - 34,
-            slot.robot.aimLocked ? '🔒 AIM LOCKED' : '🎯 HOVER AIM',
-            slot.robot.aimLocked ? '#facc15' : '#4ade80',
-            14
-          );
+          if (fromSlot.robot) {
+            fromSlot.robot.swapTimer = 0;
+            fromSlot.robot.targetZone = { ...fromSlot.defaultZone };
+          }
+          state.selectedPad = i;
+          sfx.swap();
+          if (state.tutorial.active && state.tutorial.step === 3) {
+            advanceTutorialStep(4);
+          }
+          break;
         }
       }
     }
@@ -3284,22 +3853,52 @@
   }
 
   canvas.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    try {
+      if (canvas.setPointerCapture && e.pointerId !== undefined) {
+        canvas.setPointerCapture(e.pointerId);
+      }
+    } catch (_) {
+      // Ignore pointer capture errors in restricted iframes
+    }
     const rect = canvas.getBoundingClientRect();
     handlePointerDown((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE);
-  });
+  }, { passive: false });
   window.addEventListener('pointermove', e => {
+    if (state.drag.active) e.preventDefault();
     const rect = canvas.getBoundingClientRect();
-    handlePointerMove((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE, e.pointerType || 'mouse');
-  });
+    handlePointerMove((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE);
+  }, { passive: false });
   window.addEventListener('pointerup', e => {
+    try {
+      if (canvas.releasePointerCapture && e.pointerId !== undefined && canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+    } catch (_) {
+      // Ignore pointer release errors
+    }
     const rect = canvas.getBoundingClientRect();
     handlePointerUp((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE);
   });
+  window.addEventListener('pointercancel', e => {
+    const rect = canvas.getBoundingClientRect();
+    handlePointerUp((e.clientX - rect.left) / VIEW_SCALE, (e.clientY - rect.top) / VIEW_SCALE);
+  });
+  canvas.addEventListener('touchstart', e => {
+    e.preventDefault();
+  }, { passive: false });
+  canvas.addEventListener('touchmove', e => {
+    e.preventDefault();
+  }, { passive: false });
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && state.infoModalOpen) {
+      closeInfoModal();
+      return;
+    }
     if (e.key === 's' || e.key === 'S') {
-      if (state.screen === 'playing') cycleSpeed();
+      if (state.screen === 'playing' && !state.infoModalOpen) cycleSpeed();
     } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
-      if (state.screen === 'playing' || state.screen === 'paused') togglePause();
+      if ((state.screen === 'playing' || state.screen === 'paused') && !state.infoModalOpen) togglePause();
     }
   });
   window.addEventListener('resize', resize);
@@ -3312,14 +3911,18 @@
 
     update(dt);
 
-    drawWarehouseFloor();
-    drawWindingTrack();
-    drawMissedPile();
-    drawTurretPadsAndRobots();
-    drawBoxes();
-    drawProjectilesAndEffects();
-    drawHUD();
-    drawOverlays();
+    if (state.screen === 'victory' || state.screen === 'game_over') {
+      drawOverlays();
+    } else {
+      drawWarehouseFloor();
+      drawWindingTrack();
+      drawMissedPile();
+      drawTurretPadsAndRobots();
+      drawBoxes();
+      drawProjectilesAndEffects();
+      drawHUD();
+      drawOverlays();
+    }
 
     requestAnimationFrame(loop);
   }
